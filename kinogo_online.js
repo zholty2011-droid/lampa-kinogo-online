@@ -1,729 +1,35 @@
-(function () {
-  'use strict';
-
-  if (typeof window !== 'undefined' && window.plugin_kinogo_online_ready) {
-    return;
-  }
-  if (typeof window !== 'undefined') {
-    window.plugin_kinogo_online_ready = true;
+[... earlier output omitted: 797 lines, 31323 characters dropped from the start ...]
+    return h > 0 ? (h + ':' + pad(m) + ':' + pad(s)) : (pad(m) + ':' + pad(s));
   }
 
-  var PLUGIN_ID = 'kinogo_online';
-  var PLUGIN_NAME = 'KinoGo';
-  var PLUGIN_VERSION = '1.0.4';
-  function kgoLayerUpdate() { try { if (window.Lampa && Lampa.Layer && typeof Lampa.Layer.update === 'function') Lampa.Layer.update(); } catch (e) {} }
-
-  var STORAGE_CATALOG_MODE_KEY = 'kinogo_online_catalog_mode';
-  var STORAGE_MIRROR_KEY = 'kinogo_online_mirror';
-  var STORAGE_EMBED_HOST_KEY = 'kinogo_online_embed_host';
-  var STORAGE_PROXY_KEY = 'kinogo_online_proxy';
-  var STORAGE_PLAYER_MODE_KEY = 'kinogo_online_player_mode_v2';
-
-  var DEFAULT_MIRROR = 'https://kinogo.online';
-  var DEFAULT_EMBED_HOST = 'https://api.datavex.ws';
-  var DEFAULT_CATALOG_MODE = 'tmdb';
-  var DEFAULT_PLAYER_MODE = 'hlsjs';
-
-  function kgoDateAgo(days) {
-    var d = new Date(new Date().getTime() - days * 86400000);
-    var m = d.getMonth() + 1, dd = d.getDate();
-    return d.getFullYear() + '-' + (m < 10 ? '0' : '') + m + '-' + (dd < 10 ? '0' : '') + dd;
-  }
-  var KGO_MOVIE_F = '\x26vote_count.gte=100\x26primary_release_date.lte=' + kgoDateAgo(60);
-  var KGO_TV_F = '\x26vote_count.gte=200\x26without_genres=10763,10764,10767\x26first_air_date.lte=' + kgoDateAgo(30);
-  var CATEGORIES = [
-    { id: 'new', title: 'Новинки', kinogoPath: '/novinki/', tmdbPath: 'discover/movie?sort_by=popularity.desc' + KGO_MOVIE_F + '\x26primary_release_date.gte=' + kgoDateAgo(365) },
-    { id: 'films', title: 'Фильмы', kinogoPath: '/filmy/', tmdbPath: 'discover/movie?sort_by=popularity.desc' + KGO_MOVIE_F },
-    { id: 'series', title: 'Сериалы', kinogoPath: '/serialy/', tmdbPath: 'discover/tv?sort_by=popularity.desc' + KGO_TV_F },
-    { id: 'cartoons', title: 'Мультфильмы', kinogoPath: '/multfilmy/', tmdbPath: 'discover/movie?with_genres=16\x26sort_by=popularity.desc' + KGO_MOVIE_F },
-    { id: 'anime', title: 'Аниме', kinogoPath: '/anime/', tmdbPath: 'discover/tv?with_genres=16\x26with_original_language=ja\x26sort_by=popularity.desc' + KGO_TV_F }
-  ];
-
-  var ICON_SVG =
-    '<svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">' +
-    '<rect x="2.5" y="4" width="19" height="16" rx="2.5" stroke="currentColor" stroke-width="1.8"/>' +
-    '<path d="M9.5 8.5L16 12L9.5 15.5V8.5Z" fill="currentColor"/>' +
-    '</svg>';
-
-  // ---------------------------------------------------------------------------
-  // Pure Helpers (strict ES5, shared with Node verification tests)
-  // ---------------------------------------------------------------------------
-
-  function escapeHtml(str) {
-    if (str === null || str === undefined) return '';
-    return String(str)
-      .replace(/&/g, '\x26amp;')
-      .replace(/</g, '\x26lt;')
-      .replace(/>/g, '\x26gt;')
-      .replace(/"/g, '\x26quot;')
-      .replace(/'/g, '\x26#39;');
+  function kgoSetTimeline(hash, watched) {
+    if (!Lampa.Timeline || typeof Lampa.Timeline.update !== 'function') return;
+    if (watched) Lampa.Timeline.update({ hash: hash, percent: 100, time: 1, duration: 1 });
+    else Lampa.Timeline.update({ hash: hash, percent: 0, time: 0, duration: 0 });
   }
 
-  function decodeHtmlEntities(str) {
-    if (str === null || str === undefined) return '';
-    return String(str)
-      .replace(/\x26nbsp;/gi, ' ')
-      .replace(/\x26quot;/gi, '"')
-      .replace(/\x26#039;|\x26#39;|\x26apos;/gi, "'")
-      .replace(/\x26laquo;/gi, '«')
-      .replace(/\x26raquo;/gi, '»')
-      .replace(/\x26mdash;/gi, '—')
-      .replace(/\x26ndash;/gi, '–')
-      .replace(/\x26hellip;/gi, '…')
-      .replace(/\x26lt;/gi, '<')
-      .replace(/\x26gt;/gi, '>')
-      .replace(/\x26amp;/gi, '&')
-      .replace(/&#(\d+);/g, function (_, num) {
-        var code = parseInt(num, 10);
-        return isNaN(code) ? '' : String.fromCharCode(code);
-      })
-      .replace(/&#x([0-9a-f]+);/gi, function (_, hex) {
-        var code = parseInt(hex, 16);
-        return isNaN(code) ? '' : String.fromCharCode(code);
-      });
-  }
-
-  function stripTags(html) {
-    if (!html) return '';
-    return decodeHtmlEntities(String(html).replace(/<[^>]*>/g, ' '))
-      .replace(/\s+/g, ' ')
-      .trim();
-  }
-
-  function normalizeBaseUrl(url, fallback) {
-    var u = String(url || '').trim();
-    if (!u) return fallback;
-    if (u.indexOf('http://') !== 0 && u.indexOf('https://') !== 0) {
-      u = 'https://' + u;
+  function kgoItemKeys(item) {
+    var keys = [];
+    if (item.url) keys.push('url:' + item.url);
+    var m = item.movie;
+    if (m) {
+      if (m.imdb_id) keys.push('imdb:' + m.imdb_id);
+      if (m.kinopoisk_id) keys.push('kp:' + m.kinopoisk_id);
+      if (m.id) keys.push('tmdb:' + m.id);
     }
-    return u.replace(/\/+$/, '');
+    return keys;
   }
 
-  function resolveUrl(url, baseUrl) {
-    if (!url) return '';
-    var u = String(url).trim();
-    var base = normalizeBaseUrl(baseUrl, DEFAULT_MIRROR);
-    if (u.indexOf('http://') === 0 || u.indexOf('https://') === 0) return u;
-    if (u.indexOf('//') === 0) return 'https:' + u;
-    if (u.charAt(0) !== '/') u = '/' + u;
-    return base + u;
-  }
-
-  function applyProxyUrl(rawUrl, proxyPrefix) {
-    var p = String(proxyPrefix || '').trim();
-    if (!p) return rawUrl;
-    if (p.indexOf('{url}') !== -1) {
-      return p.replace(/\{url\}/g, encodeURIComponent(rawUrl));
+  function kgoItemWatched(item) {
+    var keys = kgoItemKeys(item);
+    if (kgoWatchedHas(keys)) return true;
+    var m = item.movie;
+    if (m && !item.isSeries) {
+      var tk = m.imdb_id || m.kinopoisk_id || m.id;
+      if (tk && kgoWatchState(kgoTitleHash(tk, '0', '1')).state !== 'none') return true;
     }
-    return p + encodeURIComponent(rawUrl);
+    return false;
   }
-
-  function isCloudflareChallenge(html) {
-    if (typeof html !== 'string') return false;
-    return (
-      html.indexOf('<title>Just a moment...</title>') !== -1 ||
-      html.indexOf('challenges.cloudflare.com') !== -1 ||
-      html.indexOf('cf-browser-verification') !== -1
-    );
-  }
-
-  function extractBalancedJson(text, startIndex, openChar, closeChar) {
-    if (!text || startIndex < 0 || startIndex >= text.length) return '';
-    var depth = 0;
-    var inStr = false;
-    var esc = false;
-    for (var i = startIndex; i < text.length; i++) {
-      var ch = text.charAt(i);
-      if (inStr) {
-        if (esc) {
-          esc = false;
-        } else if (ch === '\\') {
-          esc = true;
-        } else if (ch === '"') {
-          inStr = false;
-        }
-      } else {
-        if (ch === '"') {
-          inStr = true;
-        } else if (ch === openChar) {
-          depth++;
-        } else if (ch === closeChar) {
-          depth--;
-          if (depth === 0) {
-            return text.slice(startIndex, i + 1);
-          }
-        }
-      }
-    }
-    return '';
-  }
-
-  function parseSubtitlesList(ccArray) {
-    var subs = [];
-    if (!ccArray || Object.prototype.toString.call(ccArray) !== '[object Array]') return subs;
-    for (var i = 0; i < ccArray.length; i++) {
-      var item = ccArray[i];
-      if (!item || !item.url) continue;
-      subs.push({
-        label: String(item.name || item.label || ('Субтитры ' + (i + 1))),
-        url: String(item.url)
-      });
-    }
-    return subs;
-  }
-
-  function parseAudioNames(audioObj) {
-    if (!audioObj || !audioObj.names || Object.prototype.toString.call(audioObj.names) !== '[object Array]') {
-      return [];
-    }
-    var out = [];
-    var order = audioObj.order && Object.prototype.toString.call(audioObj.order) === '[object Array]'
-      ? audioObj.order
-      : null;
-    if (order && order.length) {
-      for (var i = 0; i < order.length; i++) {
-        var idx = order[i];
-        if (audioObj.names[idx]) out.push(String(audioObj.names[idx]));
-      }
-    }
-    if (!out.length) {
-      for (var j = 0; j < audioObj.names.length; j++) {
-        if (audioObj.names[j]) out.push(String(audioObj.names[j]));
-      }
-    }
-    return out;
-  }
-
-  // Parse api.datavex.ws (KinoGo Player 1 / Collaps) embed HTML
-  function parseEmbedHtml(html) {
-    var result = {
-      ok: false,
-      blocked: false,
-      isSeries: false,
-      title: '',
-      id: '',
-      hls: '',
-      audio: [],
-      subtitles: [],
-      seasons: []
-    };
-
-    if (!html || typeof html !== 'string') return result;
-
-    var geoM = html.match(/недоступно для вашего региона:?\s*([A-Z]{2})?/i);
-    if (geoM && html.indexOf('hls:') === -1 && html.indexOf('seasons:') === -1) {
-      result.geo = geoM[1] || '?';
-      return result;
-    }
-
-    if (/blocked\s*:\s*true/i.test(html) && html.indexOf('seasons:') === -1 && html.indexOf('hls:') === -1) {
-      result.blocked = true;
-      return result;
-    }
-
-    var titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-    if (titleMatch) result.title = stripTags(titleMatch[1]);
-
-    var idMatch = html.match(/franchiseID\s*=\s*(\d+)/) || html.match(/\bid\s*:\s*(\d+)/);
-    if (idMatch) result.id = idMatch[1];
-
-    // Check for series playlist: seasons: [...]
-    var seasonsKeyIdx = html.indexOf('seasons:');
-    if (seasonsKeyIdx !== -1) {
-      var arrStart = html.indexOf('[', seasonsKeyIdx);
-      var rawSeasons = extractBalancedJson(html, arrStart, '[', ']');
-      if (rawSeasons) {
-        try {
-          var parsedSeasons = JSON.parse(rawSeasons);
-          if (parsedSeasons && parsedSeasons.length) {
-            result.isSeries = true;
-            // Sort seasons ascending (1, 2, 3...)
-            parsedSeasons.sort(function (a, b) {
-              return (parseInt(a.season, 10) || 0) - (parseInt(b.season, 10) || 0);
-            });
-            for (var s = 0; s < parsedSeasons.length; s++) {
-              var sObj = parsedSeasons[s];
-              if (!sObj || !sObj.episodes || !sObj.episodes.length) continue;
-              var eps = [];
-              for (var e = 0; e < sObj.episodes.length; e++) {
-                var ep = sObj.episodes[e];
-                if (!ep || !ep.hls) continue;
-                eps.push({
-                  season: String(sObj.season),
-                  episode: String(ep.episode),
-                  id: ep.id ? String(ep.id) : (sObj.season + '_' + ep.episode),
-                  title: ep.title ? String(ep.title) : ('Серия ' + ep.episode),
-                  hls: String(ep.hls),
-                  audio: parseAudioNames(ep.audio),
-                  subtitles: parseSubtitlesList(ep.cc),
-                  duration: ep.duration ? parseInt(ep.duration, 10) : 0
-                });
-              }
-              if (eps.length) {
-                result.seasons.push({
-                  season: String(sObj.season),
-                  title: 'Сезон ' + sObj.season,
-                  episodes: eps
-                });
-              }
-            }
-            if (result.seasons.length) {
-              result.ok = true;
-              return result;
-            }
-          }
-        } catch (err) {
-          // fall through to movie parser
-        }
-      }
-    }
-
-    // Movie source: { hls: "...", audio: {...}, cc: [...] }
-    var hlsMatch = html.match(/\bhls\s*:\s*"([^"]+)"/);
-    if (hlsMatch && hlsMatch[1]) {
-      result.hls = hlsMatch[1].replace(/\\\//g, '/');
-      result.ok = true;
-
-      var hlsPos = html.indexOf(hlsMatch[0]);
-      var audioIdx = html.indexOf('audio:', hlsPos);
-      if (audioIdx !== -1) {
-        var aStart = html.indexOf('{', audioIdx);
-        var rawAudio = extractBalancedJson(html, aStart, '{', '}');
-        if (rawAudio) {
-          try {
-            result.audio = parseAudioNames(JSON.parse(rawAudio));
-          } catch (e1) {}
-        }
-      }
-
-      var ccIdx = html.indexOf('cc:', hlsPos);
-      if (ccIdx !== -1) {
-        var cStart = html.indexOf('[', ccIdx);
-        var rawCc = extractBalancedJson(html, cStart, '[', ']');
-        if (rawCc) {
-          try {
-            result.subtitles = parseSubtitlesList(JSON.parse(rawCc));
-          } catch (e2) {}
-        }
-      }
-    }
-
-    return result;
-  }
-
-  // Parse kinogo.online catalog / search HTML
-  function parseKinogoCatalogHtml(html, baseUrl) {
-    var items = [];
-    var hasNext = false;
-    var base = normalizeBaseUrl(baseUrl, DEFAULT_MIRROR);
-    if (!html || typeof html !== 'string') return { items: items, hasNext: hasNext };
-
-    var chunks = html.split(/<div class="shortstoryHeader\b/i);
-    for (var i = 1; i < chunks.length; i++) {
-      var chunk = chunks[i];
-      var linkMatch = chunk.match(/<h2[^>]*>[\s\S]*?<a[^>]+href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/i);
-      if (!linkMatch) continue;
-      var url = resolveUrl(decodeHtmlEntities(linkMatch[1]), base);
-      var rawTitle = stripTags(linkMatch[2]);
-      if (!rawTitle) continue;
-
-      var yearMatch = rawTitle.match(/\((19\d{2}|20\d{2})\)/);
-      var year = yearMatch ? yearMatch[1] : '';
-      var title = rawTitle.replace(/\s*\((?:19|20)\d{2}\)\s*$/, '').trim();
-
-      var imgMatch =
-        chunk.match(/<div class="sPoster"[\s\S]{0,600}?data-src=["']([^"']+)["']/i) ||
-        chunk.match(/<div class="sPoster"[\s\S]{0,600}?src=["'](?!data:)([^"']+)["']/i);
-      var poster = imgMatch ? resolveUrl(decodeHtmlEntities(imgMatch[1]), base) : '';
-
-      var kpMatch = chunk.match(/КП:\s*([0-9.]+)/i);
-      var imdbMatch = chunk.match(/IMDb:\s*([0-9.]+)/i);
-      var rating = kpMatch ? ('КП ' + kpMatch[1]) : (imdbMatch ? ('IMDb ' + imdbMatch[1]) : '');
-
-      var isSeries = /\/serialy\//i.test(url) || /сезон/i.test(rawTitle);
-
-      items.push({
-        source: 'kinogo',
-        url: url,
-        title: title,
-        year: year,
-        poster: poster,
-        rating: rating,
-        isSeries: isSeries
-      });
-    }
-
-    if (/class=["'][^"']*navigation[^"']*["'][\s\S]{0,2000}Следующая|\/page\/\d+\//i.test(html)) {
-      hasNext = true;
-    }
-
-    return { items: items, hasNext: hasNext };
-  }
-
-  // Parse kinogo.online detail page HTML to extract api.datavex.ws embed URL
-  function parseKinogoDetailHtml(html, pageUrl, baseUrl) {
-    var base = normalizeBaseUrl(baseUrl, DEFAULT_MIRROR);
-    var detail = {
-      title: '',
-      poster: '',
-      description: '',
-      year: '',
-      embedUrl: '',
-      pageUrl: pageUrl || ''
-    };
-    if (!html || typeof html !== 'string') return detail;
-
-    var h1 = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
-    if (h1) detail.title = stripTags(h1[1]);
-
-    var pMatch =
-      html.match(/<div class="fullimg"[\s\S]{0,500}?(?:data-src|src)=["'](?!data:)([^"']+)["']/i) ||
-      html.match(/property=["']og:image["'][^>]+content=["']([^"']+)["']/i);
-    if (pMatch) detail.poster = resolveUrl(decodeHtmlEntities(pMatch[1]), base);
-
-    var dMatch = html.match(/property=["']og:description["'][^>]+content=["']([^"']+)["']/i);
-    if (dMatch) detail.description = decodeHtmlEntities(dMatch[1]);
-
-    var yMatch = detail.title.match(/\((19\d{2}|20\d{2})\)/);
-    if (yMatch) detail.year = yMatch[1];
-
-    // Prefer Плеер 1 (api.datavex.ws / Collaps)
-    var dvMatch = html.match(/data-src=["'](https?:\/\/api\.datavex\.ws\/embed\/[^"']+)["']/i);
-    if (dvMatch) {
-      detail.embedUrl = decodeHtmlEntities(dvMatch[1]);
-    }
-
-    return detail;
-  }
-
-  function buildEmbedUrl(opts) {
-    var host = normalizeBaseUrl(opts.embedHost, DEFAULT_EMBED_HOST);
-    if (opts.embedUrl) return opts.embedUrl;
-    if (opts.imdbId) {
-      var cleanImdb = String(opts.imdbId).trim();
-      if (cleanImdb.indexOf('tt') !== 0 && /^\d+$/.test(cleanImdb)) {
-        cleanImdb = 'tt' + cleanImdb;
-      }
-      return host + '/embed/imdb/' + encodeURIComponent(cleanImdb);
-    }
-    if (opts.kpId) {
-      return host + '/embed/kp/' + encodeURIComponent(String(opts.kpId).trim());
-    }
-    if (opts.movieId) {
-      return host + '/embed/movie/' + encodeURIComponent(String(opts.movieId).trim());
-    }
-    return '';
-  }
-
-  // Export pure helpers when loaded under Node.js for automated testing
-  if (typeof module !== 'undefined' && module.exports) {
-    module.exports = {
-      parseEmbedHtml: parseEmbedHtml,
-      parseKinogoCatalogHtml: parseKinogoCatalogHtml,
-      parseKinogoDetailHtml: parseKinogoDetailHtml,
-      extractBalancedJson: extractBalancedJson,
-      buildEmbedUrl: buildEmbedUrl,
-      isCloudflareChallenge: isCloudflareChallenge
-    };
-  }
-
-  if (typeof window === 'undefined' || typeof Lampa === 'undefined') {
-    return;
-  }
-
-  // ---------------------------------------------------------------------------
-  // Storage & Settings
-  // ---------------------------------------------------------------------------
-
-  function getCatalogMode() {
-    var v = Lampa.Storage.get(STORAGE_CATALOG_MODE_KEY, DEFAULT_CATALOG_MODE);
-    return v === 'kinogo' ? 'kinogo' : 'tmdb';
-  }
-
-  function getMirror() {
-    return normalizeBaseUrl(Lampa.Storage.get(STORAGE_MIRROR_KEY, DEFAULT_MIRROR), DEFAULT_MIRROR);
-  }
-
-  function getEmbedHost() {
-    return normalizeBaseUrl(Lampa.Storage.get(STORAGE_EMBED_HOST_KEY, DEFAULT_EMBED_HOST), DEFAULT_EMBED_HOST);
-  }
-
-  function getProxy() {
-    return String(Lampa.Storage.get(STORAGE_PROXY_KEY, '') || '').trim();
-  }
-
-  function getPlayerMode() {
-    var v = Lampa.Storage.get(STORAGE_PLAYER_MODE_KEY, DEFAULT_PLAYER_MODE);
-    return (v === 'auto' || v === 'native') ? v : 'hlsjs';
-  }
-
-  function applyPlayerModeOptions(playObj) {
-    var mode = getPlayerMode();
-    if (mode === 'hlsjs') {
-      playObj.hls_type = 'hlsjs';
-      playObj.hls_manifest_timeout = 15000;
-    } else if (mode === 'native') {
-      playObj.hls_type = 'native';
-    }
-    return playObj;
-  }
-
-  function playerModeLabel(m) {
-    if (m === 'auto') return 'Авто (Lampa)';
-    if (m === 'native') return 'Нативный плеер ТВ';
-    return 'HLS.js (рекомендуется для Hisense)';
-  }
-
-  function openSettingsMenu(onChanged) {
-    var items = [
-      {
-        title: 'Источник каталога: ' + (getCatalogMode() === 'tmdb' ? 'Авто (TMDB → KinoGo)' : 'kinogo.online (HTML)'),
-        subtitle: 'На Hisense TV рекомендуется «Авто (TMDB → KinoGo)» — работает без прокси',
-        action: 'catalog_mode'
-      },
-      {
-        title: 'Режим плеера: ' + playerModeLabel(getPlayerMode()),
-        subtitle: 'Для Hisense VIDAA рекомендуется «HLS.js»',
-        action: 'player_mode'
-      },
-      {
-        title: 'Сервер Плеера 1: ' + getEmbedHost(),
-        subtitle: 'Балансер видеопотоков (по умолчанию api.datavex.ws)',
-        action: 'embed_host'
-      },
-      {
-        title: 'Зеркало kinogo.online: ' + getMirror(),
-        subtitle: 'Используется в режиме каталога kinogo.online',
-        action: 'mirror'
-      },
-      {
-        title: 'CORS-прокси: ' + (getProxy() || 'Выключен'),
-        subtitle: 'Только для режима kinogo.online HTML (Плеер 1 работает напрямую)',
-        action: 'proxy'
-      }
-    ];
-
-    Lampa.Select.show({
-      title: PLUGIN_NAME + ' — Настройки',
-      items: items,
-      onSelect: function (item) {
-        if (item.action === 'catalog_mode') {
-          var nextMode = getCatalogMode() === 'tmdb' ? 'kinogo' : 'tmdb';
-          Lampa.Storage.set(STORAGE_CATALOG_MODE_KEY, nextMode);
-          Lampa.Noty.show(PLUGIN_NAME + ': каталог — ' + (nextMode === 'tmdb' ? 'Авто (TMDB → KinoGo)' : 'kinogo.online'));
-          if (onChanged) onChanged();
-        } else if (item.action === 'player_mode') {
-          var curPm = getPlayerMode();
-          var nextPm = curPm === 'hlsjs' ? 'auto' : (curPm === 'auto' ? 'native' : 'hlsjs');
-          Lampa.Storage.set(STORAGE_PLAYER_MODE_KEY, nextPm);
-          Lampa.Noty.show(PLUGIN_NAME + ': плеер — ' + playerModeLabel(nextPm));
-          if (onChanged) onChanged();
-        } else if (item.action === 'embed_host') {
-          Lampa.Input.edit({
-            title: 'Сервер Плеера 1 (например https://api.datavex.ws)',
-            value: getEmbedHost(),
-            free: true,
-            nosave: true
-          }, function (val) {
-            if (val && String(val).trim()) {
-              Lampa.Storage.set(STORAGE_EMBED_HOST_KEY, normalizeBaseUrl(val, DEFAULT_EMBED_HOST));
-              if (onChanged) onChanged();
-            }
-          });
-        } else if (item.action === 'mirror') {
-          Lampa.Input.edit({
-            title: 'Зеркало kinogo.online',
-            value: getMirror(),
-            free: true,
-            nosave: true
-          }, function (val) {
-            if (val && String(val).trim()) {
-              Lampa.Storage.set(STORAGE_MIRROR_KEY, normalizeBaseUrl(val, DEFAULT_MIRROR));
-              if (onChanged) onChanged();
-            }
-          });
-        } else if (item.action === 'proxy') {
-          Lampa.Input.edit({
-            title: 'URL CORS-прокси (пусто = выключить)',
-            value: getProxy(),
-            free: true,
-            nosave: true
-          }, function (val) {
-            Lampa.Storage.set(STORAGE_PROXY_KEY, String(val || '').trim());
-            if (onChanged) onChanged();
-          });
-        }
-      },
-      onBack: function () {
-        Lampa.Controller.toggle('content');
-      }
-    });
-  }
-
-  // ---------------------------------------------------------------------------
-  // Network Helpers
-  // ---------------------------------------------------------------------------
-
-  function fetchEmbedDirect(network, embedUrl, onSuccess, onError) {
-    network.silent(
-      embedUrl,
-      function (data) {
-        var text = typeof data === 'string' ? data : '';
-        if (!text) {
-          onError('Пустой ответ от Плеера 1');
-          return;
-        }
-        onSuccess(text);
-      },
-      function (a, c) {
-        var body = (a && typeof a.responseText === 'string') ? a.responseText : '';
-        if (body && (/недоступно для вашего региона/i.test(body) || body.indexOf('hls:') !== -1 || body.indexOf('seasons:') !== -1)) {
-          onSuccess(body);
-          return;
-        }
-        var st = a ? a.status : 0;
-        var msg = (st === 404 || st === 410) ? ('Плеер 1 ответил ' + st + ': релиза нет в базе или он недоступен в вашем регионе')
-          : (network.errorDecode ? network.errorDecode(a, c) : 'Не удалось загрузить Плеер 1');
-        onError(msg);
-      },
-      false,
-      { dataType: 'text' }
-    );
-  }
-
-  function fetchKinogoHtml(network, url, onSuccess, onError) {
-    var finalUrl = applyProxyUrl(url, getProxy());
-    network.silent(
-      finalUrl,
-      function (data) {
-        var text = typeof data === 'string' ? data : '';
-        if (isCloudflareChallenge(text)) {
-          onError('Cloudflare заблокировал запрос к kinogo.online. В Настройках переключите «Источник каталога» на «Авто (TMDB → KinoGo)».');
-          return;
-        }
-        onSuccess(text);
-      },
-      function (a, c) {
-        var msg = network.errorDecode ? network.errorDecode(a, c) : 'Ошибка сети (CORS/Cloudflare)';
-        onError(msg + '. Для Hisense TV используйте режим «Авто (TMDB → KinoGo)» в Настройках.');
-      },
-      false,
-      { dataType: 'text' }
-    );
-  }
-
-  function fetchTmdbJson(network, endpoint, onSuccess, onError) {
-    var sep = endpoint.indexOf('?') === -1 ? '?' : '&';
-    var apiKey = (Lampa.TMDB && typeof Lampa.TMDB.key === 'function') ? Lampa.TMDB.key() : '';
-    var params = 'language=ru-RU' + (apiKey ? '&api_key=' + encodeURIComponent(apiKey) : '');
-    var url = Lampa.TMDB.api(endpoint + sep + params);
-    network.silent(
-      url,
-      function (data) {
-        if (typeof data === 'string') {
-          try { data = JSON.parse(data); } catch (e) { data = null; }
-        }
-        if (!data) {
-          onError('Пустой ответ TMDB');
-          return;
-        }
-        onSuccess(data);
-      },
-      function (a, c) {
-        var msg = network.errorDecode ? network.errorDecode(a, c) : 'Ошибка TMDB';
-        onError(msg);
-      }
-    );
-  }
-
-  function tmdbPoster(path) {
-    if (!path) return '';
-    if (Lampa.TMDB && typeof Lampa.TMDB.image === 'function') {
-      return Lampa.TMDB.image('t/p/w300' + path);
-    }
-    return 'https://image.tmdb.org/t/p/w300' + path;
-  }
-
-  function resolveImdbId(network, movie, onDone) {
-    if (!movie) {
-      onDone('');
-      return;
-    }
-    if (movie.imdb_id) {
-      onDone(String(movie.imdb_id));
-      return;
-    }
-    if (!movie.id) {
-      onDone('');
-      return;
-    }
-    var isTv = !!(movie.first_air_date || movie.number_of_seasons || movie.media_type === 'tv' || (movie.name && !movie.title));
-    var endpoint = (isTv ? 'tv/' : 'movie/') + movie.id + '/external_ids';
-    fetchTmdbJson(
-      network,
-      endpoint,
-      function (data) {
-        onDone(data && data.imdb_id ? String(data.imdb_id) : '');
-      },
-      function () {
-        onDone('');
-      }
-    );
-  }
-
-  // ---------------------------------------------------------------------------
-  // Styles
-  // ---------------------------------------------------------------------------
-
-  function injectStyles() {
-    if ($('#kinogo-online-plugin-styles').length) return;
-    var css =
-      '.kgo-wrap{padding:1.2em 1.5em 2.5em;}' +
-      '.kgo-bar{display:flex;flex-wrap:wrap;align-items:center;gap:0.65em;margin-bottom:1em;}' +
-      '.kgo-cats{display:flex;flex-wrap:wrap;align-items:center;gap:0.55em;margin-bottom:1.1em;}' +
-      '.kgo-btn{padding:0.55em 1.05em;border-radius:0.5em;background:rgba(255,255,255,0.1);color:#fff;font-size:1.05em;cursor:pointer;transition:transform 0.15s,background 0.15s;}' +
-      '.kgo-btn.active{background:rgba(46,160,67,0.5);border:1px solid rgba(255,255,255,0.35);}' +
-      '.kgo-btn.focus{background:#fff;color:#000;transform:scale(1.03);}' +
-      '.kgo-status{margin-left:auto;opacity:0.75;font-size:0.95em;}' +
-      '.kgo-grid{display:flex;flex-wrap:wrap;margin:-0.6em;}' +
-      '.kgo-card{width:20%;padding:0.6em;box-sizing:border-box;cursor:pointer;}' +
-      '@media (max-width:1200px){.kgo-card{width:25%;}}' +
-      '@media (max-width:800px){.kgo-card{width:33.333%;}}' +
-      '.kgo-card-inner{border-radius:0.6em;overflow:hidden;background:rgba(255,255,255,0.06);transition:transform 0.18s,box-shadow 0.18s;}' +
-      '.kgo-card.focus .kgo-card-inner{transform:scale(1.04);box-shadow:0 0 0 0.2em #fff;}' +
-      '.kgo-poster-box{position:relative;padding-bottom:145%;background:rgba(255,255,255,0.08);overflow:hidden;}' +
-      '.kgo-poster-box img{position:absolute;top:0;left:0;width:100%;height:100%;object-fit:cover;}' +
-      '.kgo-badge{position:absolute;top:0.5em;right:0.5em;padding:0.2em 0.5em;border-radius:0.35em;background:rgba(0,0,0,0.78);color:#fff;font-size:0.8em;}' +
-      '.kgo-badge-left{right:auto;left:0.5em;background:rgba(46,160,67,0.88);}' +
-      '.kgo-card-meta{padding:0.65em 0.7em 0.8em;}' +
-      '.kgo-card-title{font-size:1.0em;font-weight:600;line-height:1.25;max-height:2.5em;overflow:hidden;}' +
-      '.kgo-card-sub{font-size:0.82em;opacity:0.7;margin-top:0.3em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
-      '.kgo-more-wrap{margin-top:1.4em;text-align:center;}' +
-      '.kgo-empty{padding:2em 1em;text-align:center;opacity:0.82;font-size:1.1em;line-height:1.5;}' +
-      '.kgo-detail-head{display:flex;gap:1.3em;margin-bottom:1.3em;align-items:flex-start;}' +
-      '.kgo-detail-poster{width:11em;flex-shrink:0;border-radius:0.6em;overflow:hidden;background:rgba(255,255,255,0.08);}' +
-      '.kgo-detail-poster img{width:100%;display:block;}' +
-      '.kgo-detail-info{flex:1;min-width:0;}' +
-      '.kgo-detail-title{font-size:1.6em;font-weight:700;margin-bottom:0.35em;}' +
-      '.kgo-detail-meta{opacity:0.8;font-size:0.95em;margin-bottom:0.6em;line-height:1.4;}' +
-      '.kgo-detail-desc{opacity:0.85;font-size:0.95em;line-height:1.45;max-height:6em;overflow:hidden;}' +
-      '.kgo-seasons{display:flex;flex-wrap:wrap;gap:0.55em;margin-bottom:1em;}' +
-      '.kgo-episodes{display:flex;flex-direction:column;gap:0.55em;}' +
-      '.kgo-ep{display:flex;align-items:center;justify-content:space-between;padding:0.8em 1.05em;border-radius:0.55em;background:rgba(255,255,255,0.08);cursor:pointer;transition:transform 0.15s,background 0.15s;}' +
-      '.kgo-ep.focus{background:#fff;color:#000;transform:scale(1.01);}' +
-      '.kgo-ep-main{flex:1;min-width:0;padding-right:1em;}' +
-      '.kgo-ep-title{font-size:1.08em;font-weight:600;}' +
-      '.kgo-ep-sub{font-size:0.85em;opacity:0.75;margin-top:0.2em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
-      '.kgo-ep-right{font-size:0.88em;opacity:0.8;flex-shrink:0;}' +
-      '.kgo-ep-bar{height:0.22em;background:rgba(255,255,255,0.18);border-radius:0.2em;margin-top:0.45em;overflow:hidden;}' +
-      '.kgo-ep.focus .kgo-ep-bar{background:rgba(0,0,0,0.15);}' +
-      '.kgo-ep-bar > i{display:block;height:100%;background:#2ea043;}';
-    $('head').append('<style id="kinogo-online-plugin-styles">' + css + '</style>');
-  }
-
-  // ---------------------------------------------------------------------------
-  // Catalog Component (Sidebar «KinoGo»: Categories, Pagination, Search)
-  // ---------------------------------------------------------------------------
 
   function KinogoCatalogComponent(object) {
     var network = new Lampa.Reguest();
@@ -848,10 +154,11 @@
           var badgeLeft = item.isSeries ? '<div class="kgo-badge kgo-badge-left">Сериал</div>' : '';
           var badgeRight = item.rating ? '<div class="kgo-badge">' + escapeHtml(item.rating) + '</div>' : '';
           var posterHtml = item.poster ? '<img src="' + escapeHtml(item.poster) + '" alt="">' : '';
+          var watchedBadge = kgoItemWatched(item) ? '<div class="kgo-card-watched">\u2713</div>' : '';
           var card = $(
             '<div class="kgo-card selector">' +
               '<div class="kgo-card-inner">' +
-                '<div class="kgo-poster-box">' + posterHtml + badgeLeft + badgeRight + '</div>' +
+                '<div class="kgo-poster-box">' + posterHtml + badgeLeft + badgeRight + watchedBadge + '</div>' +
                 '<div class="kgo-card-meta">' +
                   '<div class="kgo-card-title">' + escapeHtml(item.title) + '</div>' +
                   '<div class="kgo-card-sub">' + escapeHtml(item.year || (item.isSeries ? 'Сериал' : 'Фильм')) + '</div>' +
@@ -887,6 +194,7 @@
             }
           });
 
+          card.data('kgoItem', item);
           grid.append(card);
         })(items[i]);
       }
@@ -1086,6 +394,15 @@
     };
 
     this.start = function () {
+      grid.find('.kgo-card').each(function () {
+        var c = $(this);
+        var it = c.data('kgoItem');
+        if (!it) return;
+        var has = c.find('.kgo-card-watched').length > 0;
+        var w = kgoItemWatched(it);
+        if (w && !has) c.find('.kgo-poster-box').append('<div class="kgo-card-watched">\u2713</div>');
+        else if (!w && has) c.find('.kgo-card-watched').remove();
+      });
       Lampa.Controller.add('content', {
         toggle: function () { setFocusCollection(); },
         left: function () {
@@ -1137,6 +454,8 @@
     var metaPoster = '';
     var metaDesc = '';
     var metaId = '';
+    var metaKeys = [];
+    var lastPlayedKey = '';
     var destroyed = false;
     var lastFocused = null;
 
@@ -1160,15 +479,72 @@
       Lampa.Controller.collectionFocus(target, scroll.render());
     }
 
-    function getTimelineHash(seasonNum, episodeNum) {
-      var key = PLUGIN_ID + '_' + (metaId || (embedData && embedData.id) || metaTitle) + '_s' + seasonNum + '_e' + episodeNum;
-      return Lampa.Utils && typeof Lampa.Utils.hash === 'function' ? Lampa.Utils.hash(key) : key;
+    function addMetaKey(k) {
+      if (k && metaKeys.indexOf(k) < 0) metaKeys.push(k);
     }
 
-    function getWatchedPercent(hash) {
-      if (!Lampa.Timeline || typeof Lampa.Timeline.view !== 'function') return 0;
-      var view = Lampa.Timeline.view(hash);
-      return view && view.percent ? Math.min(100, Math.max(0, Math.round(view.percent))) : 0;
+    function getTimelineHash(seasonNum, episodeNum) {
+      return kgoTitleHash(metaId || (embedData && embedData.id) || metaTitle, seasonNum, episodeNum);
+    }
+
+    function syncTitleIndex(anyProgress) {
+      var keys = metaKeys.slice();
+      if (metaId) keys.push('imdb:' + metaId);
+      kgoWatchedMark(keys, anyProgress);
+    }
+
+    function buildRow(key, titleText, subText, hash, onPlay) {
+      var st = kgoWatchState(hash);
+      var right = 'HLS';
+      var barHtml = '';
+      if (st.state === 'watched') {
+        right = '<span class="kgo-watched-badge">\u2713 Просмотрено</span>';
+        barHtml = '<div class="kgo-ep-bar"><i style="width:100%"></i></div>';
+      } else if (st.state === 'progress') {
+        right = '<span class="kgo-progress-text">Просмотрено ' + st.percent + '%' + (st.time > 0 ? ' (' + kgoFormatTime(st.time) + ')' : '') + '</span>';
+        barHtml = '<div class="kgo-ep-bar"><i style="width:' + Math.max(2, st.percent) + '%"></i></div>';
+      }
+      var row = $(
+        '<div class="kgo-ep selector' + (st.state === 'watched' ? ' watched' : '') + '" data-kgo-key="' + escapeHtml(key) + '">' +
+          '<div class="kgo-ep-main">' +
+            '<div class="kgo-ep-title">' + escapeHtml(titleText) + '</div>' +
+            '<div class="kgo-ep-sub">' + escapeHtml(subText) + '</div>' +
+            barHtml +
+          '</div>' +
+          '<div class="kgo-ep-right">' + right + '</div>' +
+        '</div>'
+      );
+      row.on('hover:focus', function () { lastFocused = this; scroll.update($(this), true); });
+      row.on('hover:enter', function () {
+        lastPlayedKey = key;
+        syncTitleIndex(true);
+        onPlay();
+      });
+      row.on('hover:long', function () {
+        var cur = kgoWatchState(hash);
+        var markWatched = cur.state === 'none';
+        Lampa.Select.show({
+          title: titleText,
+          items: [{ title: markWatched ? 'Отметить как просмотрено' : 'Сбросить отметку просмотра', value: markWatched ? 'mark' : 'reset' }],
+          onSelect: function (a) {
+            kgoSetTimeline(hash, a.value === 'mark');
+            lastPlayedKey = key;
+            rerenderControls();
+            Lampa.Controller.toggle('content');
+          },
+          onBack: function () { Lampa.Controller.toggle('content'); }
+        });
+      });
+      return { row: row, state: st.state };
+    }
+
+    function rerenderControls() {
+      if (!embedData || !embedData.ok) return;
+      if (embedData.isSeries) renderSeriesControls(); else renderMovieControls();
+      if (lastPlayedKey) {
+        var t = episodesBox.find('[data-kgo-key="' + lastPlayedKey + '"]');
+        if (t.length) lastFocused = t[0];
+      }
     }
 
     function renderBar() {
@@ -1271,29 +647,17 @@
 
       var title = metaTitle || embedData.title || PLUGIN_NAME;
       var hash = getTimelineHash('0', '1');
-      var pct = getWatchedPercent(hash);
       var voiceSub = embedData.audio && embedData.audio.length
         ? ('Аудиодорожки: ' + embedData.audio.slice(0, 5).join(', '))
         : 'HLS-поток (Авто качество)';
 
-      var row = $(
-        '<div class="kgo-ep selector">' +
-          '<div class="kgo-ep-main">' +
-            '<div class="kgo-ep-title">Смотреть: ' + escapeHtml(title) + '</div>' +
-            '<div class="kgo-ep-sub">' + escapeHtml(voiceSub) + '</div>' +
-            (pct > 0 ? '<div class="kgo-ep-bar"><i style="width:' + pct + '%"></i></div>' : '') +
-          '</div>' +
-          '<div class="kgo-ep-right">' + (pct > 0 ? (pct + '%') : 'HLS') + '</div>' +
-        '</div>'
-      );
-
-      row.on('hover:focus', function () { lastFocused = this; scroll.update($(this), true); });
-      row.on('hover:enter', function () {
+      var built = buildRow('m', 'Смотреть: ' + title, voiceSub, hash, function () {
         var playObj = buildPlayObject(title, embedData.hls, embedData.subtitles, hash);
         Lampa.Player.play(playObj);
         Lampa.Player.playlist([playObj]);
       });
-
+      var row = built.row;
+      syncTitleIndex(built.state !== 'none');
       episodesBox.append(row);
     }
 
@@ -1306,7 +670,13 @@
       for (var s = 0; s < embedData.seasons.length; s++) {
         (function (seasonObj) {
           var isAct = activeSeason && activeSeason.season === seasonObj.season;
-          var btn = $('<div class="kgo-btn selector' + (isAct ? ' active' : '') + '">' + escapeHtml(seasonObj.title) + ' (' + seasonObj.episodes.length + ')</div>');
+          var sEps = seasonObj.episodes || [];
+          var sW = 0;
+          for (var q = 0; q < sEps.length; q++) {
+            if (kgoWatchState(getTimelineHash(sEps[q].season, sEps[q].episode)).state === 'watched') sW++;
+          }
+          var sLabel = escapeHtml(seasonObj.title) + (sEps.length && sW === sEps.length ? ' \u2713' : (sW > 0 ? ' \u00b7 ' + sW + '/' + sEps.length : ' (' + sEps.length + ')'));
+          var btn = $('<div class="kgo-btn selector' + (isAct ? ' active' : '') + '">' + sLabel + '</div>');
           btn.on('hover:focus', function () { lastFocused = this; scroll.update($(this), true); });
           btn.on('hover:enter', function () {
             activeSeason = seasonObj;
@@ -1322,30 +692,16 @@
       if (!activeSeason) activeSeason = embedData.seasons[0];
       var eps = activeSeason.episodes || [];
       var baseTitle = metaTitle || embedData.title || PLUGIN_NAME;
+      var anyProg = false;
 
       for (var i = 0; i < eps.length; i++) {
         (function (ep, idx) {
           var hash = getTimelineHash(ep.season, ep.episode);
-          var pct = getWatchedPercent(hash);
           var epTitle = 'Серия ' + ep.episode;
-          var fullTitle = baseTitle + ' — S' + ep.season + 'E' + ep.episode;
           var subInfo = ep.audio && ep.audio.length
             ? ('Озвучки: ' + ep.audio.slice(0, 4).join(', '))
             : 'HLS';
-
-          var row = $(
-            '<div class="kgo-ep selector">' +
-              '<div class="kgo-ep-main">' +
-                '<div class="kgo-ep-title">' + escapeHtml(epTitle) + '</div>' +
-                '<div class="kgo-ep-sub">' + escapeHtml(subInfo) + '</div>' +
-                (pct > 0 ? '<div class="kgo-ep-bar"><i style="width:' + pct + '%"></i></div>' : '') +
-              '</div>' +
-              '<div class="kgo-ep-right">' + (pct > 0 ? (pct + '%') : 'HLS') + '</div>' +
-            '</div>'
-          );
-
-          row.on('hover:focus', function () { lastFocused = this; scroll.update($(this), true); });
-          row.on('hover:enter', function () {
+          var built = buildRow('s' + ep.season + 'e' + ep.episode, epTitle, subInfo, hash, function () {
             var playlist = [];
             for (var j = 0; j < eps.length; j++) {
               var eItem = eps[j];
@@ -1356,10 +712,12 @@
             Lampa.Player.play(playlist[idx]);
             Lampa.Player.playlist(playlist);
           });
-
+          var row = built.row;
+          if (built.state !== 'none') anyProg = true;
           episodesBox.append(row);
         })(eps[i], i);
       }
+      if (anyProg) syncTitleIndex(true);
     }
 
     function loadEmbed(embedUrl) {
@@ -1463,6 +821,7 @@
         metaTitle = object.fallback_title || '';
         metaPoster = object.fallback_poster || '';
         metaId = object.kinogo_url;
+        addMetaKey('url:' + object.kinogo_url);
         loadFromKinogoPage(object.kinogo_url);
       } else if (object.movie) {
         var m = object.movie;
@@ -1470,6 +829,9 @@
         metaPoster = m.poster_path ? tmdbPoster(m.poster_path) : (m.img || '');
         metaDesc = m.overview || '';
         metaId = m.imdb_id || m.kinopoisk_id || m.id || metaTitle;
+        if (m.imdb_id) addMetaKey('imdb:' + m.imdb_id);
+        if (m.kinopoisk_id) addMetaKey('kp:' + m.kinopoisk_id);
+        if (m.id) addMetaKey('tmdb:' + m.id);
 
         setLoader(true);
         if (m.imdb_id) {
@@ -1499,6 +861,10 @@
     };
 
     this.start = function () {
+      if (embedData && embedData.ok) {
+        renderBar();
+        rerenderControls();
+      }
       Lampa.Controller.add('content', {
         toggle: function () { setFocusCollection(); },
         left: function () {
