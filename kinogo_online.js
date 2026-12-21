@@ -10,7 +10,7 @@
 
   var PLUGIN_ID = 'kinogo_online';
   var PLUGIN_NAME = 'KinoGo';
-  var PLUGIN_VERSION = '1.0.6';
+  var PLUGIN_VERSION = '1.1.0';
   function kgoLayerUpdate() { try { if (window.Lampa && Lampa.Layer && typeof Lampa.Layer.update === 'function') Lampa.Layer.update(); } catch (e) {} }
 
   var STORAGE_CATALOG_MODE_KEY = 'kinogo_online_catalog_mode';
@@ -867,6 +867,123 @@
     try { Lampa.Storage.set(KGO_DISLIKE_KEY, idx); } catch (e) {}
   }
 
+  // ---------------------------------------------------------------------------
+  // История просмотра (открытые тайтлы) и проверка новых сезонов
+  // ---------------------------------------------------------------------------
+  var KGO_HISTORY_KEY = 'kinogo_online_history';
+
+  function kgoHistory() {
+    var list = [];
+    try { list = Lampa.Storage.get(KGO_HISTORY_KEY, '[]'); } catch (e) { list = []; }
+    if (typeof list === 'string') { try { list = JSON.parse(list); } catch (e2) { list = []; } }
+    return Object.prototype.toString.call(list) === '[object Array]' ? list : [];
+  }
+
+  function kgoSaveHistory(list) {
+    if (list.length > 300) list.length = 300;
+    try { Lampa.Storage.set(KGO_HISTORY_KEY, list); } catch (e) {}
+  }
+
+  function kgoSlimMovie(m) {
+    if (!m) return null;
+    var out = {};
+    var f = ['id', 'title', 'name', 'original_title', 'original_name', 'poster_path', 'imdb_id', 'kinopoisk_id',
+      'release_date', 'first_air_date', 'vote_average', 'genre_ids', 'media_type', 'overview'];
+    for (var i = 0; i < f.length; i++) if (m[f[i]] !== undefined && m[f[i]] !== null) out[f[i]] = m[f[i]];
+    if (out.overview && out.overview.length > 300) out.overview = out.overview.slice(0, 300);
+    return out;
+  }
+
+  function kgoRemember(item) {
+    var keys = kgoItemKeys(item);
+    if (!keys.length) return;
+    var list = kgoHistory(), old = null;
+    for (var i = list.length - 1; i >= 0; i--) {
+      if (keys.indexOf(list[i].k) >= 0) { old = list[i]; list.splice(i, 1); }
+    }
+    var slim = {
+      title: item.title || '', year: item.year || '', poster: item.poster || '', rating: item.rating || '',
+      isSeries: !!item.isSeries, source: item.source || (item.movie ? 'tmdb' : 'kinogo'), url: item.url || '',
+      movie: kgoSlimMovie(item.movie)
+    };
+    var h = old || {};
+    h.k = keys[0];
+    h.item = slim;
+    h.t = Date.now();
+    list.unshift(h);
+    kgoSaveHistory(list);
+  }
+
+  function kgoTmdbType(item) {
+    var m = item.movie || {};
+    if (m.media_type === 'tv' || m.media_type === 'movie') return m.media_type;
+    return item.isSeries || m.first_air_date || (m.name && !m.title) ? 'tv' : 'movie';
+  }
+
+  // Уведомление о новой серии или сезоне: всплывает и остаётся в колокольчике Lampa
+  function kgoNotify(key, title, text, poster, extra) {
+    try { Lampa.Noty.show(title + ': ' + text); } catch (e) {}
+    if (!Lampa.Notice || typeof Lampa.Notice.pushNotice !== 'function') return;
+    var n = { id: 'kgo_' + key, from: 'lampa', title: title, text: text, time: new Date().getTime() };
+    if (poster) n.poster = poster;
+    if (extra) for (var k in extra) if (extra.hasOwnProperty(k)) n[k] = extra[k];
+    try { Lampa.Notice.pushNotice('lampa', n, function () {}, function () {}); } catch (e2) {}
+  }
+
+  // Проверка новинок не чаще раза в 4 часа
+  function kgoCheckDue(key) {
+    var last = parseInt(Lampa.Storage.get(key, '0'), 10) || 0;
+    var now = new Date().getTime();
+    if (now - last < 4 * 3600 * 1000) return false;
+    Lampa.Storage.set(key, String(now));
+    return true;
+  }
+
+  // Новые сезоны и серии у сериалов из истории (по данным TMDB)
+  function kgoCheckUpdates() {
+    if (!kgoCheckDue('kinogo_online_updates_check')) return;
+    var list = kgoHistory(), now = Date.now();
+    var todo = [];
+    for (var i = 0; i < list.length && todo.length < 15; i++) {
+      var it = list[i].item || {};
+      if (it.movie && it.movie.id && kgoTmdbType(it) === 'tv' && now - (list[i].t || 0) < 180 * 24 * 3600 * 1000) todo.push(list[i]);
+    }
+    var net = new Lampa.Reguest(), n = 0, changed = false;
+    function next() {
+      if (n >= todo.length) {
+        if (changed) {
+          // Сохраняем найденные номера сезонов и серий в свежую историю
+          var fresh = kgoHistory();
+          for (var a = 0; a < fresh.length; a++) {
+            for (var b = 0; b < todo.length; b++) {
+              if (fresh[a].k === todo[b].k) { fresh[a].ns = todo[b].ns; fresh[a].le = todo[b].le; }
+            }
+          }
+          kgoSaveHistory(fresh);
+        }
+        return;
+      }
+      var h = todo[n++], m = h.item.movie;
+      fetchTmdbJson(net, 'tv/' + m.id, function (tv) {
+        var ns = parseInt(tv.number_of_seasons, 10) || 0;
+        var last = tv.last_episode_to_air || null;
+        var le = last ? last.season_number + '-' + last.episode_number : '';
+        var title = tv.name || h.item.title;
+        var card = { id: tv.id, name: tv.name, original_name: tv.original_name, poster_path: tv.poster_path,
+          first_air_date: tv.first_air_date, number_of_seasons: ns, source: 'tmdb' };
+        var poster = tv.poster_path ? tmdbPoster(tv.poster_path) : h.item.poster;
+        if (h.ns && ns > h.ns) {
+          kgoNotify(tv.id + '_s' + ns, title, 'Вышел ' + ns + ' сезон', poster, { card: card, method: 'tv' });
+        } else if (h.le && le && le !== h.le) {
+          kgoNotify(tv.id + '_e' + le, title, 'Вышла новая серия: ' + last.season_number + ' сезон, ' + last.episode_number + ' серия', poster, { card: card, method: 'tv' });
+        }
+        if (ns !== h.ns || le !== h.le) { h.ns = ns; h.le = le; changed = true; }
+        setTimeout(next, 300);
+      }, function () { setTimeout(next, 300); });
+    }
+    next();
+  }
+
   function kgoItemWatched(item) {
     var keys = kgoItemKeys(item);
     if (kgoWatchedHas(keys)) return true;
@@ -890,6 +1007,7 @@
     var emptyBox = $('<div class="kgo-empty" style="display:none;"></div>');
 
     var activeCat = CATEGORIES[0];
+    var view = object.kgo_view || '';
     var searchQuery = '';
     var currentPage = 1;
     var hasNext = false;
@@ -920,6 +1038,34 @@
 
     function renderBar() {
       bar.empty();
+
+      if (view) {
+        if (view === 'history') {
+          var clearBtn = $('<div class="kgo-btn selector">Очистить историю</div>');
+          clearBtn.on('hover:focus', function () { lastFocused = this; scroll.update($(this), true); });
+          clearBtn.on('hover:enter', function () {
+            Lampa.Select.show({
+              title: 'Очистить историю?',
+              items: [{ title: 'Да, очистить' }, { title: 'Отмена', cancel: true }],
+              onSelect: function (it) {
+                Lampa.Controller.toggle('content');
+                if (it.cancel) return;
+                kgoSaveHistory([]);
+                showView();
+              },
+              onBack: function () { Lampa.Controller.toggle('content'); }
+            });
+          });
+          bar.append(clearBtn);
+        } else {
+          var refBtn = $('<div class="kgo-btn selector">Обновить</div>');
+          refBtn.on('hover:focus', function () { lastFocused = this; scroll.update($(this), true); });
+          refBtn.on('hover:enter', function () { showView(); });
+          bar.append(refBtn);
+        }
+        bar.append('<div class="kgo-status">' + (view === 'history' ? 'История просмотра' : 'Рекомендации для вас') + ' · ' + grid.children().length + '</div>');
+        return;
+      }
 
       var searchBtn = $('<div class="kgo-btn selector">' + (searchQuery ? ('Поиск: ' + escapeHtml(searchQuery)) : 'Поиск') + '</div>');
       searchBtn.on('hover:focus', function () { lastFocused = this; scroll.update($(this), true); });
@@ -961,6 +1107,20 @@
       });
       bar.append(settingsBtn);
 
+      var histBtn = $('<div class="kgo-btn selector">История</div>');
+      histBtn.on('hover:focus', function () { lastFocused = this; scroll.update($(this), true); });
+      histBtn.on('hover:enter', function () {
+        Lampa.Activity.push({ url: '', title: 'История — ' + PLUGIN_NAME, component: 'kinogo_online_catalog', kgo_view: 'history', page: 1 });
+      });
+      bar.append(histBtn);
+
+      var recBtn = $('<div class="kgo-btn selector">Рекомендации</div>');
+      recBtn.on('hover:focus', function () { lastFocused = this; scroll.update($(this), true); });
+      recBtn.on('hover:enter', function () {
+        Lampa.Activity.push({ url: '', title: 'Рекомендации — ' + PLUGIN_NAME, component: 'kinogo_online_catalog', kgo_view: 'recs', page: 1 });
+      });
+      bar.append(recBtn);
+
       if (kgoDislikedList().length) {
         var hiddenBtn = $('<div class="kgo-btn selector">Скрытые</div>');
         hiddenBtn.on('hover:focus', function () { lastFocused = this; scroll.update($(this), true); });
@@ -988,6 +1148,7 @@
 
     function renderCategories() {
       catsBox.empty();
+      if (view) return;
       for (var i = 0; i < CATEGORIES.length; i++) {
         (function (cat) {
           var cls = 'kgo-btn selector' + (!searchQuery && activeCat.id === cat.id ? ' active' : '');
@@ -1043,6 +1204,7 @@
           });
 
           card.on('hover:enter', function () {
+            kgoRemember(item);
             if (item.source === 'kinogo' && item.url) {
               Lampa.Activity.push({
                 url: '',
@@ -1067,10 +1229,27 @@
           // Долгое нажатие ОК: «Не нравится» / «Вернуть в каталог»
           card.on('hover:long', function () {
             var off = kgoItemDisliked(item);
+            var seen = kgoItemWatched(item);
             Lampa.Select.show({
               title: item.title || PLUGIN_NAME,
-              items: [{ title: off ? 'Вернуть в каталог' : 'Не нравится', subtitle: off ? 'Снова показывать в каталоге' : 'Больше не показывать в каталоге' }],
-              onSelect: function () {
+              items: [
+                { title: seen ? 'Снять отметку «Просмотрено»' : 'Отметить просмотренным', act: 'seen' },
+                { title: off ? 'Вернуть в каталог' : 'Не нравится', subtitle: off ? 'Снова показывать в каталоге' : 'Больше не показывать в каталоге', act: 'dislike' }
+              ],
+              onSelect: function (sel) {
+                if (sel.act === 'seen') {
+                  kgoWatchedMark(kgoItemKeys(item), !seen);
+                  if (!seen) kgoRemember(item);
+                  else if (item.movie && !item.isSeries) {
+                    var tk = item.movie.imdb_id || item.movie.kinopoisk_id || item.movie.id;
+                    if (tk) kgoSetTimeline(kgoTitleHash(tk, '0', '1'), false);
+                  }
+                  card.find('.kgo-card-watched').remove();
+                  if (kgoItemWatched(item)) card.find('.kgo-poster-box').append('<div class="kgo-card-watched">\u2713</div>');
+                  Lampa.Noty.show(seen ? 'Отметка снята' : 'Отмечено как просмотренное');
+                  Lampa.Controller.toggle('content');
+                  return;
+                }
                 kgoSetDisliked(item, !off);
                 Lampa.Noty.show(off ? 'Возвращено в каталог' : 'Скрыто из каталога. Вернуть можно кнопкой «Скрытые»');
                 renderBar();
@@ -1279,10 +1458,78 @@
       );
     }
 
+    function showItems(items, empty) {
+      loading = false;
+      setLoader(false);
+      grid.empty();
+      lastFocused = null;
+      hasNext = false;
+      currentPage = 1;
+      appendCards(items);
+      renderBar();
+      renderMoreButton();
+      if (!grid.children().length) emptyBox.text(empty).show();
+      else emptyBox.hide();
+      setFocusCollection();
+    }
+
+    // Рекомендации TMDB по последним открытым тайтлам
+    function loadRecs() {
+      var hist = kgoHistory(), seeds = [], seen = {};
+      for (var i = 0; i < hist.length; i++) {
+        var it = hist[i].item || {};
+        if (it.movie && it.movie.id) {
+          seen[kgoTmdbType(it) + it.movie.id] = 1;
+          if (seeds.length < 6) seeds.push(it);
+        }
+      }
+      if (!seeds.length) {
+        return showItems([], 'Пока не на что опереться. Откройте или посмотрите несколько фильмов, и здесь появятся рекомендации.');
+      }
+      loading = true;
+      setLoader(true);
+      var left = seeds.length, found = {}, order = [];
+      for (var s = 0; s < seeds.length; s++) {
+        (function (seed, weight) {
+          var type = kgoTmdbType(seed);
+          fetchTmdbJson(network, type + '/' + seed.movie.id + '/recommendations?page=1', function (data) {
+            if (destroyed) return;
+            var res = data.results || [];
+            for (var k = 0; k < res.length; k++) {
+              var r = res[k];
+              if (!r || !r.id || !r.poster_path || r.adult) continue;
+              r.media_type = r.media_type || type;
+              var key = r.media_type + r.id;
+              if (seen[key]) continue;
+              if (!found[key]) { found[key] = { r: r, s: 0 }; order.push(key); }
+              found[key].s += weight * (1 - k / 40) + (r.vote_average || 0) / 50;
+            }
+            if (--left === 0) finish();
+          }, function () {
+            if (destroyed) return;
+            if (--left === 0) finish();
+          });
+        })(seeds[s], 1 - s * 0.1);
+      }
+      function finish() {
+        order.sort(function (a, b) { return found[b].s - found[a].s; });
+        var items = mapTmdbResults(order.slice(0, 60).map(function (k) { return found[k].r; }));
+        showItems(items, 'Не удалось подобрать рекомендации. Попробуйте позже.');
+      }
+    }
+
+    function showView() {
+      emptyBox.hide();
+      if (view === 'history') {
+        showItems(kgoHistory().map(function (h) { return h.item; }), 'История пуста. Здесь будет всё, что вы открывали.');
+      } else loadRecs();
+    }
+
     this.create = function () {
       renderCategories();
       renderBar();
-      loadCatalog(1, false);
+      if (view) showView();
+      else loadCatalog(1, false);
       return this.render();
     };
 
@@ -1440,8 +1687,27 @@
       }
     }
 
+    function titleKeys() {
+      var keys = metaKeys.slice();
+      if (metaId) keys.push('imdb:' + metaId);
+      return keys;
+    }
+
     function renderBar() {
       bar.empty();
+
+      var seenTitle = kgoWatchedHas(titleKeys());
+      var seenBtn = $('<div class="kgo-btn selector">' + (seenTitle ? 'Просмотрено \u2713' : 'Отметить просмотренным') + '</div>');
+      seenBtn.on('hover:focus', function () { lastFocused = this; scroll.update($(this), true); });
+      seenBtn.on('hover:enter', function () {
+        var on = !kgoWatchedHas(titleKeys());
+        kgoWatchedMark(titleKeys(), on);
+        Lampa.Noty.show(on ? 'Отмечено как просмотренное' : 'Отметка снята');
+        renderBar();
+        lastFocused = bar.children()[0];
+        setFocusCollection();
+      });
+      bar.append(seenBtn);
 
       var settingsBtn = $('<div class="kgo-btn selector">Настройки</div>');
       settingsBtn.on('hover:focus', function () { lastFocused = this; scroll.update($(this), true); });
@@ -1725,6 +1991,9 @@
         if (m.imdb_id) addMetaKey('imdb:' + m.imdb_id);
         if (m.kinopoisk_id) addMetaKey('kp:' + m.kinopoisk_id);
         if (m.id) addMetaKey('tmdb:' + m.id);
+        kgoRemember({ title: metaTitle, poster: metaPoster, isSeries: !!(m.name && !m.title) || !!m.first_air_date || m.number_of_seasons > 0,
+          year: String(m.release_date || m.first_air_date || '').slice(0, 4), source: 'tmdb', movie: m,
+          rating: m.vote_average ? ('\u2605 ' + Number(m.vote_average).toFixed(1)) : '' });
 
         setLoader(true);
         if (m.imdb_id) {
@@ -1879,6 +2148,7 @@
 
     addSidebarMenuItem();
     bindFullCardButton();
+    setTimeout(kgoCheckUpdates, 20000);
   }
 
   if (window.appready) {
