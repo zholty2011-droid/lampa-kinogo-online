@@ -10,7 +10,7 @@
 
   var PLUGIN_ID = 'kinogo_online';
   var PLUGIN_NAME = 'KinoGo';
-  var PLUGIN_VERSION = '1.0.5';
+  var PLUGIN_VERSION = '1.0.6';
   function kgoLayerUpdate() { try { if (window.Lampa && Lampa.Layer && typeof Lampa.Layer.update === 'function') Lampa.Layer.update(); } catch (e) {} }
 
   var STORAGE_CATALOG_MODE_KEY = 'kinogo_online_catalog_mode';
@@ -724,6 +724,7 @@
       '.kgo-watched-badge{display:inline-block;background:#2ea043;color:#fff;font-weight:700;font-size:0.85em;padding:0.25em 0.6em;border-radius:0.4em;white-space:nowrap;}' +
       '.kgo-progress-text{color:#3fb950;font-weight:600;white-space:nowrap;}' +
       '.kgo-ep.focus .kgo-progress-text{color:#1a7f37;}' +
+      '.kgo-card-disliked{position:absolute;left:0.4em;bottom:0.4em;background:rgba(200,40,40,0.9);color:#fff;font-weight:700;font-size:0.8em;padding:0.2em 0.5em;border-radius:0.3em;z-index:2;}' +
       '.kgo-card-watched{position:absolute;right:0.4em;bottom:0.4em;width:1.7em;height:1.7em;line-height:1.7em;text-align:center;border-radius:50%;background:#2ea043;color:#fff;font-weight:800;font-size:1.05em;box-shadow:0 0 0.4em rgba(0,0,0,0.6);z-index:2;}';
     $('head').append('<style id="kinogo-online-plugin-styles">' + css + '</style>');
   }
@@ -814,6 +815,56 @@
       if (m.id) keys.push('tmdb:' + m.id);
     }
     return keys;
+  }
+
+  // ---------------------------------------------------------------------------
+  // «Не нравится»: скрытые из каталога тайтлы
+  // ---------------------------------------------------------------------------
+  var KGO_DISLIKE_KEY = 'kinogo_online_disliked';
+
+  function kgoDislikeIndex() {
+    var idx = {};
+    try { idx = Lampa.Storage.get(KGO_DISLIKE_KEY, '{}'); } catch (e) { idx = {}; }
+    if (typeof idx === 'string') { try { idx = JSON.parse(idx); } catch (e2) { idx = {}; } }
+    if (!idx || typeof idx !== 'object') idx = {};
+    return idx;
+  }
+
+  function kgoItemDisliked(item) {
+    var idx = kgoDislikeIndex(), keys = kgoItemKeys(item);
+    for (var i = 0; i < keys.length; i++) if (idx[keys[i]]) return true;
+    return false;
+  }
+
+  function kgoSetDisliked(item, state) {
+    var idx = kgoDislikeIndex(), keys = kgoItemKeys(item);
+    if (!keys.length) return;
+    for (var i = 0; i < keys.length; i++) delete idx[keys[i]];
+    if (state) idx[keys[0]] = { t: item.title || '', time: Date.now(), keys: keys.slice(1) };
+    // Остаётся не больше 500 скрытых тайтлов
+    var ids = Object.keys(idx);
+    if (ids.length > 500) {
+      ids.sort(function (a, b) { return (idx[a].time || 0) - (idx[b].time || 0); });
+      for (var j = 0; j < ids.length - 500; j++) delete idx[ids[j]];
+    }
+    try { Lampa.Storage.set(KGO_DISLIKE_KEY, idx); } catch (e) {}
+  }
+
+  function kgoDislikedList() {
+    var idx = kgoDislikeIndex(), list = [];
+    for (var k in idx) {
+      if (!idx.hasOwnProperty(k)) continue;
+      var v = idx[k] || {};
+      list.push({ key: k, title: v.t || '', time: v.time || 0 });
+    }
+    list.sort(function (a, b) { return b.time - a.time; });
+    return list;
+  }
+
+  function kgoUndislikeKey(key) {
+    var idx = kgoDislikeIndex();
+    delete idx[key];
+    try { Lampa.Storage.set(KGO_DISLIKE_KEY, idx); } catch (e) {}
   }
 
   function kgoItemWatched(item) {
@@ -910,6 +961,27 @@
       });
       bar.append(settingsBtn);
 
+      if (kgoDislikedList().length) {
+        var hiddenBtn = $('<div class="kgo-btn selector">Скрытые</div>');
+        hiddenBtn.on('hover:focus', function () { lastFocused = this; scroll.update($(this), true); });
+        hiddenBtn.on('hover:enter', function () {
+          var list = kgoDislikedList(), items = [];
+          for (var i = 0; i < list.length; i++) items.push({ title: list[i].title || 'Без названия', subtitle: 'Вернуть в каталог', key: list[i].key });
+          Lampa.Select.show({
+            title: 'Скрытые («Не нравится»)',
+            items: items,
+            onSelect: function (it) {
+              kgoUndislikeKey(it.key);
+              Lampa.Noty.show('Возвращено в каталог');
+              if (searchQuery) loadSearch(searchQuery, 1, false);
+              else loadCatalog(1, false);
+            },
+            onBack: function () { Lampa.Controller.toggle('content'); }
+          });
+        });
+        bar.append(hiddenBtn);
+      }
+
       var modeLabel = getCatalogMode() === 'tmdb' ? 'TMDB → Плеер 1' : getMirror().replace(/^https?:\/\//, '');
       bar.append('<div class="kgo-status">' + escapeHtml(modeLabel) + ' · стр. ' + currentPage + '</div>');
     }
@@ -947,6 +1019,8 @@
     function appendCards(items) {
       for (var i = 0; i < items.length; i++) {
         (function (item) {
+          var disliked = kgoItemDisliked(item);
+          if (disliked && !searchQuery) return;
           var badgeLeft = item.isSeries ? '<div class="kgo-badge kgo-badge-left">Сериал</div>' : '';
           var badgeRight = item.rating ? '<div class="kgo-badge">' + escapeHtml(item.rating) + '</div>' : '';
           var posterHtml = item.poster ? '<img src="' + escapeHtml(item.poster) + '" alt="">' : '';
@@ -954,7 +1028,7 @@
           var card = $(
             '<div class="kgo-card selector">' +
               '<div class="kgo-card-inner">' +
-                '<div class="kgo-poster-box">' + posterHtml + badgeLeft + badgeRight + watchedBadge + '</div>' +
+                '<div class="kgo-poster-box">' + posterHtml + badgeLeft + badgeRight + watchedBadge + (disliked ? '<div class="kgo-card-disliked">Не нравится</div>' : '') + '</div>' +
                 '<div class="kgo-card-meta">' +
                   '<div class="kgo-card-title">' + escapeHtml(item.title) + '</div>' +
                   '<div class="kgo-card-sub">' + escapeHtml(item.year || (item.isSeries ? 'Сериал' : 'Фильм')) + '</div>' +
@@ -988,6 +1062,29 @@
                 page: 1
               });
             }
+          });
+
+          // Долгое нажатие ОК: «Не нравится» / «Вернуть в каталог»
+          card.on('hover:long', function () {
+            var off = kgoItemDisliked(item);
+            Lampa.Select.show({
+              title: item.title || PLUGIN_NAME,
+              items: [{ title: off ? 'Вернуть в каталог' : 'Не нравится', subtitle: off ? 'Снова показывать в каталоге' : 'Больше не показывать в каталоге' }],
+              onSelect: function () {
+                kgoSetDisliked(item, !off);
+                Lampa.Noty.show(off ? 'Возвращено в каталог' : 'Скрыто из каталога. Вернуть можно кнопкой «Скрытые»');
+                renderBar();
+                if (!off && !searchQuery) {
+                  lastFocused = card.next()[0] || card.prev()[0] || null;
+                  card.remove();
+                } else {
+                  card.find('.kgo-card-disliked').remove();
+                  if (!off) card.find('.kgo-poster-box').append('<div class="kgo-card-disliked">Не нравится</div>');
+                }
+                Lampa.Controller.toggle('content');
+              },
+              onBack: function () { Lampa.Controller.toggle('content'); }
+            });
           });
 
           card.data('kgoItem', item);
