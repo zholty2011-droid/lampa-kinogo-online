@@ -10,7 +10,8 @@
 
   var PLUGIN_ID = 'kinogo_online';
   var PLUGIN_NAME = 'KinoGo';
-  var PLUGIN_VERSION = '1.0.1';
+  var PLUGIN_VERSION = '1.0.2';
+  function kgoLayerUpdate() { try { if (window.Lampa && Lampa.Layer && typeof Lampa.Layer.update === 'function') Lampa.Layer.update(); } catch (e) {} }
 
   var STORAGE_CATALOG_MODE_KEY = 'kinogo_online_catalog_mode';
   var STORAGE_MIRROR_KEY = 'kinogo_online_mirror';
@@ -698,6 +699,7 @@
   function KinogoCatalogComponent(object) {
     var network = new Lampa.Reguest();
     var scroll = new Lampa.Scroll({ mask: true, over: true });
+    scroll.minus();
     var wrap = $('<div class="kgo-wrap"></div>');
     var bar = $('<div class="kgo-bar"></div>');
     var catsBox = $('<div class="kgo-cats"></div>');
@@ -719,6 +721,7 @@
     wrap.append(moreWrap);
     wrap.append(emptyBox);
     scroll.append(wrap);
+    scroll.onEnd = function () { if (typeof hasNext !== 'undefined' && hasNext && !loading && !destroyed) { if (searchQuery) loadSearch(searchQuery, currentPage + 1, true); else loadCatalog(currentPage + 1, true); } };
 
     function setLoader(state) {
       if (Lampa.Activity && typeof Lampa.Activity.loader === 'function') {
@@ -727,6 +730,7 @@
     }
 
     function setFocusCollection() {
+      kgoLayerUpdate();
       Lampa.Controller.collectionSet(scroll.render());
       var target = lastFocused && $.contains(document.documentElement, lastFocused) ? lastFocused : false;
       Lampa.Controller.collectionFocus(target, scroll.render());
@@ -797,6 +801,7 @@
     }
 
     function renderMoreButton() {
+      kgoLayerUpdate();
       moreWrap.empty();
       if (!hasNext) return;
       var moreBtn = $('<div class="kgo-btn selector" style="display:inline-block;">Загрузить ещё (стр. ' + (currentPage + 1) + ')</div>');
@@ -1067,6 +1072,7 @@
         back: function () { Lampa.Activity.backward(); }
       });
       Lampa.Controller.toggle('content');
+      kgoLayerUpdate();
     };
 
     this.pause = function () {};
@@ -1087,6 +1093,7 @@
   function KinogoDetailComponent(object) {
     var network = new Lampa.Reguest();
     var scroll = new Lampa.Scroll({ mask: true, over: true });
+    scroll.minus();
     var wrap = $('<div class="kgo-wrap"></div>');
     var bar = $('<div class="kgo-bar"></div>');
     var headerBox = $('<div></div>');
@@ -1118,6 +1125,7 @@
     }
 
     function setFocusCollection() {
+      kgoLayerUpdate();
       Lampa.Controller.collectionSet(scroll.render());
       var target = lastFocused && $.contains(document.documentElement, lastFocused) ? lastFocused : false;
       Lampa.Controller.collectionFocus(target, scroll.render());
@@ -1189,6 +1197,7 @@
     }
 
     function renderHeader() {
+      setTimeout(kgoLayerUpdate, 0);
       headerBox.empty();
       var title = metaTitle || (embedData && embedData.title) || PLUGIN_NAME;
       var voices = getAvailableVoices();
@@ -1226,6 +1235,7 @@
     }
 
     function renderMovieControls() {
+      setTimeout(kgoLayerUpdate, 0);
       seasonsBox.empty();
       episodesBox.empty();
       if (!embedData || !embedData.hls) return;
@@ -1259,6 +1269,7 @@
     }
 
     function renderSeriesControls() {
+      setTimeout(kgoLayerUpdate, 0);
       seasonsBox.empty();
       episodesBox.empty();
       if (!embedData || !embedData.seasons || !embedData.seasons.length) return;
@@ -1472,6 +1483,7 @@
         back: function () { Lampa.Activity.backward(); }
       });
       Lampa.Controller.toggle('content');
+      kgoLayerUpdate();
     };
 
     this.pause = function () {};
