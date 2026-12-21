@@ -10,7 +10,7 @@
 
   var PLUGIN_ID = 'kinogo_online';
   var PLUGIN_NAME = 'KinoGo';
-  var PLUGIN_VERSION = '1.0.2';
+  var PLUGIN_VERSION = '1.0.3';
   function kgoLayerUpdate() { try { if (window.Lampa && Lampa.Layer && typeof Lampa.Layer.update === 'function') Lampa.Layer.update(); } catch (e) {} }
 
   var STORAGE_CATALOG_MODE_KEY = 'kinogo_online_catalog_mode';
@@ -24,12 +24,19 @@
   var DEFAULT_CATALOG_MODE = 'tmdb';
   var DEFAULT_PLAYER_MODE = 'auto';
 
+  function kgoDateAgo(days) {
+    var d = new Date(new Date().getTime() - days * 86400000);
+    var m = d.getMonth() + 1, dd = d.getDate();
+    return d.getFullYear() + '-' + (m < 10 ? '0' : '') + m + '-' + (dd < 10 ? '0' : '') + dd;
+  }
+  var KGO_MOVIE_F = '\x26vote_count.gte=100\x26primary_release_date.lte=' + kgoDateAgo(60);
+  var KGO_TV_F = '\x26vote_count.gte=200\x26without_genres=10763,10764,10767\x26first_air_date.lte=' + kgoDateAgo(30);
   var CATEGORIES = [
-    { id: 'new', title: 'Новинки', kinogoPath: '/novinki/', tmdbPath: 'trending/all/week' },
-    { id: 'films', title: 'Фильмы', kinogoPath: '/filmy/', tmdbPath: 'discover/movie?sort_by=popularity.desc' },
-    { id: 'series', title: 'Сериалы', kinogoPath: '/serialy/', tmdbPath: 'discover/tv?sort_by=popularity.desc' },
-    { id: 'cartoons', title: 'Мультфильмы', kinogoPath: '/multfilmy/', tmdbPath: 'discover/movie?with_genres=16&sort_by=popularity.desc' },
-    { id: 'anime', title: 'Аниме', kinogoPath: '/anime/', tmdbPath: 'discover/tv?with_genres=16&with_original_language=ja&sort_by=popularity.desc' }
+    { id: 'new', title: 'Новинки', kinogoPath: '/novinki/', tmdbPath: 'discover/movie?sort_by=popularity.desc' + KGO_MOVIE_F + '\x26primary_release_date.gte=' + kgoDateAgo(365) },
+    { id: 'films', title: 'Фильмы', kinogoPath: '/filmy/', tmdbPath: 'discover/movie?sort_by=popularity.desc' + KGO_MOVIE_F },
+    { id: 'series', title: 'Сериалы', kinogoPath: '/serialy/', tmdbPath: 'discover/tv?sort_by=popularity.desc' + KGO_TV_F },
+    { id: 'cartoons', title: 'Мультфильмы', kinogoPath: '/multfilmy/', tmdbPath: 'discover/movie?with_genres=16\x26sort_by=popularity.desc' + KGO_MOVIE_F },
+    { id: 'anime', title: 'Аниме', kinogoPath: '/anime/', tmdbPath: 'discover/tv?with_genres=16\x26with_original_language=ja\x26sort_by=popularity.desc' + KGO_TV_F }
   ];
 
   var ICON_SVG =
@@ -202,6 +209,12 @@
     };
 
     if (!html || typeof html !== 'string') return result;
+
+    var geoM = html.match(/недоступно для вашего региона:?\s*([A-Z]{2})?/i);
+    if (geoM && html.indexOf('hls:') === -1 && html.indexOf('seasons:') === -1) {
+      result.geo = geoM[1] || '?';
+      return result;
+    }
 
     if (/blocked\s*:\s*true/i.test(html) && html.indexOf('seasons:') === -1 && html.indexOf('hls:') === -1) {
       result.blocked = true;
@@ -554,7 +567,14 @@
         onSuccess(text);
       },
       function (a, c) {
-        var msg = network.errorDecode ? network.errorDecode(a, c) : 'Не удалось загрузить Плеер 1';
+        var body = (a && typeof a.responseText === 'string') ? a.responseText : '';
+        if (body && (/недоступно для вашего региона/i.test(body) || body.indexOf('hls:') !== -1 || body.indexOf('seasons:') !== -1)) {
+          onSuccess(body);
+          return;
+        }
+        var st = a ? a.status : 0;
+        var msg = (st === 404 || st === 410) ? ('Плеер 1 ответил ' + st + ': релиза нет в базе или он недоступен в вашем регионе')
+          : (network.errorDecode ? network.errorDecode(a, c) : 'Не удалось загрузить Плеер 1');
         onError(msg);
       },
       false,
@@ -1360,7 +1380,9 @@
           if (!embedData.ok) {
             renderBar();
             renderHeader();
-            emptyBox.text(embedData.blocked
+            emptyBox.text(embedData.geo
+              ? ('Плеер 1 (api.datavex.ws) недоступен для вашего региона (' + embedData.geo + '). Нужен VPN/прокси с IP из СНГ.')
+              : embedData.blocked
               ? 'Видео заблокировано правообладателем в Плеере 1.'
               : 'Видео не найдено в базе KinoGo (Плеер 1) для этого релиза.'
             ).show();
