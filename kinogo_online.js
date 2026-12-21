@@ -44,27 +44,27 @@
   function escapeHtml(str) {
     if (str === null || str === undefined) return '';
     return String(str)
-      .replace(/&/g, '&')
-      .replace(/</g, '<')
-      .replace(/>/g, '>')
-      .replace(/"/g, '"')
-      .replace(/'/g, '&#39;');
+      .replace(/&/g, '\x26amp;')
+      .replace(/</g, '\x26lt;')
+      .replace(/>/g, '\x26gt;')
+      .replace(/"/g, '\x26quot;')
+      .replace(/'/g, '\x26#39;');
   }
 
   function decodeHtmlEntities(str) {
     if (str === null || str === undefined) return '';
     return String(str)
-      .replace(/&nbsp;/gi, ' ')
-      .replace(/"/gi, '"')
-      .replace(/&#039;|&#39;|'/gi, "'")
-      .replace(/&laquo;/gi, '«')
-      .replace(/&raquo;/gi, '»')
-      .replace(/&mdash;/gi, '—')
-      .replace(/&ndash;/gi, '–')
-      .replace(/&hellip;/gi, '…')
-      .replace(/</gi, '<')
-      .replace(/>/gi, '>')
-      .replace(/&/gi, '&')
+      .replace(/\x26nbsp;/gi, ' ')
+      .replace(/\x26quot;/gi, '"')
+      .replace(/\x26#039;|\x26#39;|\x26apos;/gi, "'")
+      .replace(/\x26laquo;/gi, '«')
+      .replace(/\x26raquo;/gi, '»')
+      .replace(/\x26mdash;/gi, '—')
+      .replace(/\x26ndash;/gi, '–')
+      .replace(/\x26hellip;/gi, '…')
+      .replace(/\x26lt;/gi, '<')
+      .replace(/\x26gt;/gi, '>')
+      .replace(/\x26amp;/gi, '&')
       .replace(/&#(\d+);/g, function (_, num) {
         var code = parseInt(num, 10);
         return isNaN(code) ? '' : String.fromCharCode(code);
