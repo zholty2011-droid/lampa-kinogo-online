@@ -52,9 +52,9 @@
       SOURCES.forEach(function (source) {
         var button = $('<div class="kinozed-action selector"></div>');
         button.text(source.title);
-        button.on('hover:focus', function () {
+        // Не вызывать здесь collectionFocus: он сам шлёт hover:focus, получится рекурсия
+        button.on('hover:focus hover:hover hover:touch', function () {
           lastFocused = this;
-          Lampa.Controller.collectionFocus($(this), actions);
         });
         button.on('hover:enter', function () {
           selectSource(source);
@@ -70,14 +70,32 @@
       wrap.append(frame);
       root.append(wrap);
       root.append('<div class="kinozed-hint">Если сайт запрещает показ во встроенном окне, iframe останется пустым. Это ограничение самого сайта.</div>');
-      Lampa.Controller.collectionSet(actions);
-      Lampa.Controller.collectionFocus(lastFocused || actions.find('.kinozed-action').first(), actions);
       return root;
     }
 
     this.create = create;
-    this.start = function () {};
-    this.render = function () { return root; };
+    this.start = function () {
+      // Без своего контроллера кнопки не получают фокус и пульт не работает
+      Lampa.Controller.add('content', {
+        toggle: function () {
+          Lampa.Controller.collectionSet(root);
+          Lampa.Controller.collectionFocus(lastFocused || root.find('.selector')[0], root);
+        },
+        left: function () {
+          if (Navigator.canmove('left')) Navigator.move('left');
+          else Lampa.Controller.toggle('menu');
+        },
+        right: function () { Navigator.move('right'); },
+        up: function () {
+          if (Navigator.canmove('up')) Navigator.move('up');
+          else Lampa.Controller.toggle('head');
+        },
+        down: function () { Navigator.move('down'); },
+        back: function () { Lampa.Activity.backward(); }
+      });
+      Lampa.Controller.toggle('content');
+    };
+    this.render = function (js) { return js ? root[0] : root; };
     this.pause = function () {};
     this.stop = function () {};
     this.destroy = function () {
