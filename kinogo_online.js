@@ -10,7 +10,7 @@
 
   var PLUGIN_ID = 'kinogo_online';
   var PLUGIN_NAME = 'KinoGo';
-  var PLUGIN_VERSION = '1.2.0';
+  var PLUGIN_VERSION = '1.2.1';
   function kgoLayerUpdate() { try { if (window.Lampa && Lampa.Layer && typeof Lampa.Layer.update === 'function') Lampa.Layer.update(); } catch (e) {} }
 
   var STORAGE_CATALOG_MODE_KEY = 'kinogo_online_catalog_mode';
@@ -484,6 +484,15 @@
     }
     var mainKnown = byPat[main] >= total * 0.8;
 
+    // Краткое устройство потока для диагностики: где начинаются куски и сколько длятся
+    var at = 0, parts = [], pats = 0;
+    for (i = 0; i < groups.length; i++) {
+      if (i < 5) parts.push(Math.round(at) + '+' + Math.round(groups[i].dur) + (groups[i].own ? '' : '*'));
+      at += groups[i].dur;
+    }
+    for (i in byPat) pats++;
+    res.info = 'сегментов ' + segs.length + ', кусков ' + groups.length + ', путей ' + pats + ' [' + parts.join(' ') + ']';
+
     var cutSec = 0, cutCount = 0;
     for (i = 0; i < segs.length; i++) {
       sg = segs[i];
@@ -598,6 +607,10 @@
                   kgoAdNoticed = true;
                   Lampa.Noty.show(PLUGIN_NAME + ': вырезана реклама, ' + Math.round(f.seconds) + ' сек.');
                 }
+              } else if (f.info && !kgoAdNoticed) {
+                kgoAdNoticed = true;
+                console.log('KinoGo', 'ad filter: nothing to cut,', f.info);
+                Lampa.Noty.show(PLUGIN_NAME + ': реклама в потоке не найдена. ' + f.info, { time: 10000 });
               }
             } catch (e) {
               console.log('KinoGo', 'ad filter error:', e.message);
@@ -624,6 +637,11 @@
 
   function applyPlayerModeOptions(playObj) {
     var mode = getPlayerMode();
+    // Во внешний плеер (MX Player, VLC) уходит исходная ссылка с рекламой, поэтому открываем во встроенном
+    if (mode !== 'native' && getAdFilterMode() !== 'off') {
+      playObj.launch_player = 'lampa';
+      mode = 'hlsjs';
+    }
     if (mode === 'hlsjs') {
       playObj.hls_type = 'hlsjs';
       playObj.hls_manifest_timeout = 15000;
@@ -653,7 +671,7 @@
       },
       {
         title: 'Фильтр рекламы: ' + adFilterLabel(getAdFilterMode()),
-        subtitle: 'Вырезает рекламу из видеопотока, только в режиме «HLS.js». Если реклама осталась, включите «Усиленный»',
+        subtitle: 'Вырезает рекламу из видеопотока, во встроенном плеере Lampa. «Выключен» вернёт внешний плеер. Если реклама осталась, включите «Усиленный»',
         action: 'ad_filter'
       },
       {
