@@ -10,7 +10,7 @@
 
   var PLUGIN_ID = 'kinogo_online';
   var PLUGIN_NAME = 'KinoGo';
-  var PLUGIN_VERSION = '1.1.0';
+  var PLUGIN_VERSION = '1.2.0';
   function kgoLayerUpdate() { try { if (window.Lampa && Lampa.Layer && typeof Lampa.Layer.update === 'function') Lampa.Layer.update(); } catch (e) {} }
 
   var STORAGE_CATALOG_MODE_KEY = 'kinogo_online_catalog_mode';
@@ -18,6 +18,8 @@
   var STORAGE_EMBED_HOST_KEY = 'kinogo_online_embed_host';
   var STORAGE_PROXY_KEY = 'kinogo_online_proxy';
   var STORAGE_PLAYER_MODE_KEY = 'kinogo_online_player_mode_v2';
+
+  var STORAGE_AD_FILTER_KEY = 'kinogo_online_ad_filter';
 
   var DEFAULT_MIRROR = 'https://kinogo.online';
   var DEFAULT_EMBED_HOST = 'https://api.datavex.ws';
@@ -415,6 +417,105 @@
     return '';
   }
 
+  // Шаблон пути сегмента: папка как есть, цифры и хеши в имени файла заменены.
+  // Хост не учитываем: балансер может раздавать один фильм с разных CDN.
+  function segmentPattern(uri) {
+    var path = String(uri).split(/[?#]/)[0].replace(/^(?:https?:)?\/\/[^\/]+/i, '');
+    var cut = path.lastIndexOf('/') + 1;
+    return path.slice(0, cut) + path.slice(cut).replace(/[0-9a-f]{8,}/gi, '#').replace(/\d+/g, '#');
+  }
+
+  // Вырезает рекламные вставки из медиа-плейлиста HLS. Режимы:
+  //   normal - куски, отделённые DISCONTINUITY и лежащие не там, где фильм, и CUE-OUT..CUE-IN
+  //   strict - плюс любые короткие куски между двумя DISCONTINUITY
+  // Если плейлист непонятный, возвращает его без изменений.
+  function filterHlsAds(text, mode) {
+    var res = { text: text, removed: 0, seconds: 0 };
+    if (mode === 'off' || typeof text !== 'string') return res;
+    if (text.indexOf('#EXTINF') === -1 || text.indexOf('#EXT-X-ENDLIST') === -1) return res;
+
+    var MAX_AD = 180;
+    var lines = text.split(/\r?\n/);
+    var header = [], segs = [], tags = [];
+    var map = '', key = '', dur = 0, disc = false, cue = false, group = 0, i, g, sg;
+
+    for (i = 0; i < lines.length; i++) {
+      var ln = lines[i].trim();
+      if (!ln || ln === '#EXT-X-ENDLIST') continue;
+      if (ln.charAt(0) !== '#') {
+        if (disc && segs.length) group++;
+        segs.push({ uri: ln, tags: tags, dur: dur, disc: disc, cue: cue, map: map, key: key, group: group, pat: segmentPattern(ln) });
+        tags = []; dur = 0; disc = false;
+      } else if (ln.indexOf('#EXTINF') === 0) {
+        dur = parseFloat(ln.slice(8)) || 0;
+        tags.push(ln);
+      } else if (ln === '#EXT-X-DISCONTINUITY') {
+        disc = true;
+      } else if (ln.indexOf('#EXT-X-MAP') === 0) {
+        map = ln;
+      } else if (ln.indexOf('#EXT-X-KEY') === 0) {
+        // Без явного IV ключ зависит от номера сегмента, сдвигать номера нельзя
+        if (ln.indexOf('METHOD=NONE') === -1 && !/[:,]IV=/.test(ln)) return res;
+        key = ln;
+      } else if (ln.indexOf('#EXT-X-CUE-OUT') === 0) {
+        cue = true;
+      } else if (ln.indexOf('#EXT-X-CUE-IN') === 0) {
+        cue = false;
+      } else if (/^#EXT(?:M3U|-X-(?:VERSION|TARGETDURATION|MEDIA-SEQUENCE|DISCONTINUITY-SEQUENCE|PLAYLIST-TYPE|INDEPENDENT-SEGMENTS|START|ALLOW-CACHE))/.test(ln)) {
+        header.push(ln);
+      } else {
+        tags.push(ln);
+      }
+    }
+    if (!segs.length) return res;
+
+    var total = 0, byPat = {}, main = '', groups = [];
+    for (i = 0; i < segs.length; i++) {
+      sg = segs[i];
+      total += sg.dur;
+      byPat[sg.pat] = (byPat[sg.pat] || 0) + sg.dur;
+      if (!main || byPat[sg.pat] > byPat[main]) main = sg.pat;
+    }
+    for (i = 0; i < segs.length; i++) {
+      sg = segs[i];
+      g = groups[sg.group] || (groups[sg.group] = { dur: 0, own: false });
+      g.dur += sg.dur;
+      if (sg.pat === main) g.own = true;
+    }
+    var mainKnown = byPat[main] >= total * 0.8;
+
+    var cutSec = 0, cutCount = 0;
+    for (i = 0; i < segs.length; i++) {
+      sg = segs[i];
+      g = groups[sg.group];
+      var foreign = mainKnown && !g.own && g.dur <= MAX_AD;
+      var inner = mode === 'strict' && sg.group > 0 && sg.group < groups.length - 1 && g.dur <= MAX_AD;
+      sg.cut = sg.cue || foreign || inner;
+      if (sg.cut) { cutSec += sg.dur; cutCount++; }
+    }
+    // Слишком много «рекламы» - значит, ошиблись; фильм важнее
+    if (!cutCount || cutSec > total * 0.2) return res;
+
+    var out = header.slice(), lastMap = '', lastKey = '', pending = false, started = false;
+    for (i = 0; i < segs.length; i++) {
+      sg = segs[i];
+      if (sg.cut || sg.disc) pending = true;
+      if (sg.cut) continue;
+      if (pending && started) out.push('#EXT-X-DISCONTINUITY');
+      pending = false;
+      started = true;
+      if (sg.key !== lastKey) { out.push(sg.key); lastKey = sg.key; }
+      if (sg.map !== lastMap) { out.push(sg.map); lastMap = sg.map; }
+      out = out.concat(sg.tags);
+      out.push(sg.uri);
+    }
+    out.push('#EXT-X-ENDLIST');
+    res.text = out.join('\n') + '\n';
+    res.removed = cutCount;
+    res.seconds = cutSec;
+    return res;
+  }
+
   // Export pure helpers when loaded under Node.js for automated testing
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
@@ -423,6 +524,7 @@
       parseKinogoDetailHtml: parseKinogoDetailHtml,
       extractBalancedJson: extractBalancedJson,
       buildEmbedUrl: buildEmbedUrl,
+      filterHlsAds: filterHlsAds,
       isCloudflareChallenge: isCloudflareChallenge
     };
   }
@@ -457,6 +559,69 @@
     return (v === 'auto' || v === 'native') ? v : 'hlsjs';
   }
 
+  function getAdFilterMode() {
+    var v = Lampa.Storage.get(STORAGE_AD_FILTER_KEY, 'normal');
+    return (v === 'off' || v === 'strict') ? v : 'normal';
+  }
+
+  function adFilterLabel(m) {
+    if (m === 'off') return 'Выключен';
+    if (m === 'strict') return 'Усиленный';
+    return 'Обычный';
+  }
+
+  // Фильтр работает только для видео, запущенных этим плагином
+  var kgoAdActive = false;
+  var kgoAdNoticed = false;
+
+  // Lampa создаёт Hls сама, поэтому загрузчик плейлистов подключаем через настройки по умолчанию
+  function installAdFilter() {
+    var H = window.Hls;
+    var cfg = H && H.DefaultConfig;
+    if (!cfg || (cfg.pLoader && cfg.pLoader.kgoAdFilter)) return;
+    var custom = cfg.pLoader;
+
+    var Loader = function (config) {
+      var loader = new (custom || config.loader)(config);
+      var load = loader.load;
+      loader.load = function (context, conf, callbacks) {
+        var cbs = {};
+        for (var k in callbacks) cbs[k] = callbacks[k];
+        cbs.onSuccess = function (response) {
+          if (kgoAdActive && response && typeof response.data === 'string') {
+            try {
+              var f = filterHlsAds(response.data, getAdFilterMode());
+              if (f.removed) {
+                response.data = f.text;
+                console.log('KinoGo', 'ad filter:', context.type, 'cut', f.removed, 'segments,', Math.round(f.seconds), 'sec');
+                if (!kgoAdNoticed) {
+                  kgoAdNoticed = true;
+                  Lampa.Noty.show(PLUGIN_NAME + ': вырезана реклама, ' + Math.round(f.seconds) + ' сек.');
+                }
+              }
+            } catch (e) {
+              console.log('KinoGo', 'ad filter error:', e.message);
+            }
+          }
+          return callbacks.onSuccess.apply(this, arguments);
+        };
+        return load.call(loader, context, conf, cbs);
+      };
+      return loader;
+    };
+    Loader.kgoAdFilter = true;
+    cfg.pLoader = Loader;
+  }
+
+  function bindAdFilter() {
+    Lampa.Player.listener.follow('start', function (data) {
+      kgoAdActive = !!(data && data.kinogo_online);
+      kgoAdNoticed = false;
+      if (kgoAdActive) installAdFilter();
+    });
+    Lampa.Player.listener.follow('destroy', function () { kgoAdActive = false; });
+  }
+
   function applyPlayerModeOptions(playObj) {
     var mode = getPlayerMode();
     if (mode === 'hlsjs') {
@@ -485,6 +650,11 @@
         title: 'Режим плеера: ' + playerModeLabel(getPlayerMode()),
         subtitle: 'Для Hisense VIDAA рекомендуется «HLS.js»',
         action: 'player_mode'
+      },
+      {
+        title: 'Фильтр рекламы: ' + adFilterLabel(getAdFilterMode()),
+        subtitle: 'Вырезает рекламу из видеопотока, только в режиме «HLS.js». Если реклама осталась, включите «Усиленный»',
+        action: 'ad_filter'
       },
       {
         title: 'Сервер Плеера 1: ' + getEmbedHost(),
@@ -517,6 +687,12 @@
           var nextPm = curPm === 'hlsjs' ? 'auto' : (curPm === 'auto' ? 'native' : 'hlsjs');
           Lampa.Storage.set(STORAGE_PLAYER_MODE_KEY, nextPm);
           Lampa.Noty.show(PLUGIN_NAME + ': плеер — ' + playerModeLabel(nextPm));
+          if (onChanged) onChanged();
+        } else if (item.action === 'ad_filter') {
+          var curAf = getAdFilterMode();
+          var nextAf = curAf === 'normal' ? 'strict' : (curAf === 'strict' ? 'off' : 'normal');
+          Lampa.Storage.set(STORAGE_AD_FILTER_KEY, nextAf);
+          Lampa.Noty.show(PLUGIN_NAME + ': фильтр рекламы — ' + adFilterLabel(nextAf));
           if (onChanged) onChanged();
         } else if (item.action === 'embed_host') {
           Lampa.Input.edit({
@@ -1787,6 +1963,7 @@
 
     function buildPlayObject(title, hlsUrl, subtitles, hash) {
       var obj = applyPlayerModeOptions({
+        kinogo_online: true,
         title: title,
         url: hlsUrl,
         quality: { 'Авто (HLS)': hlsUrl },
@@ -2148,6 +2325,7 @@
 
     addSidebarMenuItem();
     bindFullCardButton();
+    bindAdFilter();
     setTimeout(kgoCheckUpdates, 20000);
   }
 
