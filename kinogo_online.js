@@ -10,33 +10,31 @@
 
   var PLUGIN_ID = 'kinogo_online';
   var PLUGIN_NAME = 'KinoGo';
-  var PLUGIN_VERSION = '1.1.0';
+  var PLUGIN_VERSION = '2.0.0';
   function kgoLayerUpdate() { try { if (window.Lampa && Lampa.Layer && typeof Lampa.Layer.update === 'function') Lampa.Layer.update(); } catch (e) {} }
 
-  var STORAGE_CATALOG_MODE_KEY = 'kinogo_online_catalog_mode';
-  var STORAGE_MIRROR_KEY = 'kinogo_online_mirror';
-  var STORAGE_EMBED_HOST_KEY = 'kinogo_online_embed_host';
-  var STORAGE_PROXY_KEY = 'kinogo_online_proxy';
-  var STORAGE_PLAYER_MODE_KEY = 'kinogo_online_player_mode_v2';
+  // Фильмы берутся из Internet Archive: общественное достояние, в основном до 1975 года
+  var BASE = 'https://archive.org/';
+  var MAX_YEAR = 1975;
 
-  var DEFAULT_MIRROR = 'https://kinogo.online';
-  var DEFAULT_EMBED_HOST = 'https://api.datavex.ws';
-  var DEFAULT_CATALOG_MODE = 'tmdb';
-  var DEFAULT_PLAYER_MODE = 'hlsjs';
+  // Пометку о лицензии ставят сами загрузившие, поэтому дополнительно ограничиваем год и убираем эротику
+  var FILTER = 'mediatype:movies AND licenseurl:*publicdomain* AND year:[1888 TO ' + MAX_YEAR + ']' +
+    ' AND NOT title:(sex OR nude OR nudes OR nudist OR stag OR erotic OR striptease OR burlesk OR teaserama OR varietease)' +
+    ' AND NOT subject:(sex OR nude OR nudity OR nudist OR erotic OR erotica OR exploitation OR sexploitation OR burlesque OR adult OR striptease OR porn)';
 
-  function kgoDateAgo(days) {
-    var d = new Date(new Date().getTime() - days * 86400000);
-    var m = d.getMonth() + 1, dd = d.getDate();
-    return d.getFullYear() + '-' + (m < 10 ? '0' : '') + m + '-' + (dd < 10 ? '0' : '') + dd;
+  function kgoCategory(id, title, params, to) {
+    return { id: id, title: title, tmdbPath: 'discover/movie?sort_by=popularity.desc&include_adult=false&vote_count.gte=20' +
+      '&primary_release_date.lte=' + (to || MAX_YEAR) + '-12-31' + params };
   }
-  var KGO_MOVIE_F = '\x26vote_count.gte=100\x26primary_release_date.lte=' + kgoDateAgo(60);
-  var KGO_TV_F = '\x26vote_count.gte=200\x26without_genres=10763,10764,10767\x26first_air_date.lte=' + kgoDateAgo(30);
   var CATEGORIES = [
-    { id: 'new', title: 'Новинки', kinogoPath: '/novinki/', tmdbPath: 'discover/movie?sort_by=popularity.desc' + KGO_MOVIE_F + '\x26primary_release_date.gte=' + kgoDateAgo(365) },
-    { id: 'films', title: 'Фильмы', kinogoPath: '/filmy/', tmdbPath: 'discover/movie?sort_by=popularity.desc' + KGO_MOVIE_F },
-    { id: 'series', title: 'Сериалы', kinogoPath: '/serialy/', tmdbPath: 'discover/tv?sort_by=popularity.desc' + KGO_TV_F },
-    { id: 'cartoons', title: 'Мультфильмы', kinogoPath: '/multfilmy/', tmdbPath: 'discover/movie?with_genres=16\x26sort_by=popularity.desc' + KGO_MOVIE_F },
-    { id: 'anime', title: 'Аниме', kinogoPath: '/anime/', tmdbPath: 'discover/tv?with_genres=16\x26with_original_language=ja\x26sort_by=popularity.desc' + KGO_TV_F }
+    kgoCategory('films', 'Популярные', ''),
+    kgoCategory('comedy', 'Комедии', '&with_genres=35'),
+    kgoCategory('horror', 'Ужасы', '&with_genres=27'),
+    kgoCategory('scifi', 'Фантастика', '&with_genres=878'),
+    kgoCategory('crime', 'Криминал', '&with_genres=80'),
+    kgoCategory('western', 'Вестерны', '&with_genres=37'),
+    kgoCategory('cartoons', 'Мультфильмы', '&with_genres=16'),
+    kgoCategory('silent', 'Немое кино', '', 1929)
   ];
 
   var ICON_SVG =
@@ -59,371 +57,155 @@
       .replace(/'/g, '\x26#39;');
   }
 
-  function decodeHtmlEntities(str) {
-    if (str === null || str === undefined) return '';
-    return String(str)
-      .replace(/\x26nbsp;/gi, ' ')
-      .replace(/\x26quot;/gi, '"')
-      .replace(/\x26#039;|\x26#39;|\x26apos;/gi, "'")
-      .replace(/\x26laquo;/gi, '«')
-      .replace(/\x26raquo;/gi, '»')
-      .replace(/\x26mdash;/gi, '—')
-      .replace(/\x26ndash;/gi, '–')
-      .replace(/\x26hellip;/gi, '…')
-      .replace(/\x26lt;/gi, '<')
-      .replace(/\x26gt;/gi, '>')
-      .replace(/\x26amp;/gi, '&')
-      .replace(/&#(\d+);/g, function (_, num) {
-        var code = parseInt(num, 10);
-        return isNaN(code) ? '' : String.fromCharCode(code);
-      })
-      .replace(/&#x([0-9a-f]+);/gi, function (_, hex) {
-        var code = parseInt(hex, 16);
-        return isNaN(code) ? '' : String.fromCharCode(code);
-      });
+  function first(value) {
+    return Array.isArray(value) ? value[0] : value;
   }
 
-  function stripTags(html) {
-    if (!html) return '';
-    return decodeHtmlEntities(String(html).replace(/<[^>]*>/g, ' '))
-      .replace(/\s+/g, ' ')
-      .trim();
+  function text(value) {
+    if (Array.isArray(value)) value = value.join(', ');
+    return value === undefined || value === null ? '' : String(value);
   }
 
-  function normalizeBaseUrl(url, fallback) {
-    var u = String(url || '').trim();
-    if (!u) return fallback;
-    if (u.indexOf('http://') !== 0 && u.indexOf('https://') !== 0) {
-      u = 'https://' + u;
-    }
-    return u.replace(/\/+$/, '');
+  function fileUrl(id, name, cors) {
+    return BASE + (cors ? 'cors/' : 'download/') + encodeURIComponent(id) + '/' + name.split('/').map(encodeURIComponent).join('/');
   }
 
-  function resolveUrl(url, baseUrl) {
-    if (!url) return '';
-    var u = String(url).trim();
-    var base = normalizeBaseUrl(baseUrl, DEFAULT_MIRROR);
-    if (u.indexOf('http://') === 0 || u.indexOf('https://') === 0) return u;
-    if (u.indexOf('//') === 0) return 'https:' + u;
-    if (u.charAt(0) !== '/') u = '/' + u;
-    return base + u;
+  function baseName(name) {
+    return name.replace(/\.[^.\/]+$/, '').replace(/_512kb$/i, '');
   }
 
-  function applyProxyUrl(rawUrl, proxyPrefix) {
-    var p = String(proxyPrefix || '').trim();
-    if (!p) return rawUrl;
-    if (p.indexOf('{url}') !== -1) {
-      return p.replace(/\{url\}/g, encodeURIComponent(rawUrl));
-    }
-    return p + encodeURIComponent(rawUrl);
-  }
-
-  function isCloudflareChallenge(html) {
-    if (typeof html !== 'string') return false;
-    return (
-      html.indexOf('<title>Just a moment...</title>') !== -1 ||
-      html.indexOf('challenges.cloudflare.com') !== -1 ||
-      html.indexOf('cf-browser-verification') !== -1
-    );
-  }
-
-  function extractBalancedJson(text, startIndex, openChar, closeChar) {
-    if (!text || startIndex < 0 || startIndex >= text.length) return '';
-    var depth = 0;
-    var inStr = false;
-    var esc = false;
-    for (var i = startIndex; i < text.length; i++) {
-      var ch = text.charAt(i);
-      if (inStr) {
-        if (esc) {
-          esc = false;
-        } else if (ch === '\\') {
-          esc = true;
-        } else if (ch === '"') {
-          inStr = false;
-        }
-      } else {
-        if (ch === '"') {
-          inStr = true;
-        } else if (ch === openChar) {
-          depth++;
-        } else if (ch === closeChar) {
-          depth--;
-          if (depth === 0) {
-            return text.slice(startIndex, i + 1);
-          }
-        }
-      }
-    }
-    return '';
-  }
-
-  function parseSubtitlesList(ccArray) {
+  function parseFiles(id, files) {
+    var groups = {};
+    var order = [];
     var subs = [];
-    if (!ccArray || Object.prototype.toString.call(ccArray) !== '[object Array]') return subs;
-    for (var i = 0; i < ccArray.length; i++) {
-      var item = ccArray[i];
-      if (!item || !item.url) continue;
-      subs.push({
-        label: String(item.name || item.label || ('Субтитры ' + (i + 1))),
-        url: String(item.url)
+
+    files.forEach(function (file) {
+      var ext = (text(file.name).match(/\.([^.\/]+)$/) || ['', ''])[1].toLowerCase();
+
+      if (ext === 'srt' || ext === 'vtt') return subs.push({ name: file.name, ext: ext });
+      if (!/^(mp4|m4v|webm|ogv|mkv|avi|mpeg|mpg|mov)$/.test(ext)) return;
+
+      var length = parseFloat(file.length) || 0;
+      if (/:/.test(text(file.length))) {
+        length = text(file.length).split(':').reduce(function (sum, part) { return sum * 60 + (parseFloat(part) || 0); }, 0);
+      }
+      // Заставки DVD-меню и файлы-пустышки
+      if (length < 20 || !(parseInt(file.size, 10) > 500000)) return;
+
+      var name = baseName(file.name);
+      var key = name.toLowerCase();
+      if (!groups[key]) {
+        groups[key] = { key: name, title: name.split('/').pop().replace(/[_.]+/g, ' ').trim(), length: 0, original: 0, files: [] };
+        order.push(key);
+      }
+      groups[key].length = Math.max(groups[key].length, length);
+      if (file.source === 'original') groups[key].original = Math.max(groups[key].original, length);
+      groups[key].files.push({
+        name: file.name, ext: ext, height: parseInt(file.height, 10) || 0, size: parseInt(file.size, 10), length: length
       });
-    }
-    return subs;
-  }
+    });
 
-  function parseAudioNames(audioObj) {
-    if (!audioObj || !audioObj.names || Object.prototype.toString.call(audioObj.names) !== '[object Array]') {
-      return [];
-    }
-    var out = [];
-    var order = audioObj.order && Object.prototype.toString.call(audioObj.order) === '[object Array]'
-      ? audioObj.order
-      : null;
-    if (order && order.length) {
-      for (var i = 0; i < order.length; i++) {
-        var idx = order[i];
-        if (audioObj.names[idx]) out.push(String(audioObj.names[idx]));
+    var videos = order.map(function (key) {
+      var group = groups[key];
+      // У копий длительность бывает битой, верим оригиналу. Недокодированные копии короче фильма
+      group.length = group.original || group.length;
+      var whole = group.files.filter(function (f) { return f.length > group.length * 0.9; });
+      var play = whole.filter(function (f) { return /^(mp4|m4v|webm)$/.test(f.ext); });
+      if (!play.length) {
+        // Остальное тянет не каждый телевизор, берём один самый подходящий файл
+        var rank = ['mkv', 'ogv', 'avi', 'mov', 'mpeg', 'mpg'];
+        play = whole.sort(function (a, b) { return rank.indexOf(a.ext) - rank.indexOf(b.ext); }).slice(0, 1);
       }
-    }
-    if (!out.length) {
-      for (var j = 0; j < audioObj.names.length; j++) {
-        if (audioObj.names[j]) out.push(String(audioObj.names[j]));
-      }
-    }
-    return out;
-  }
+      play.sort(function (a, b) { return b.height - a.height || b.size - a.size; });
 
-  // Parse api.datavex.ws (KinoGo Player 1 / Collaps) embed HTML
-  function parseEmbedHtml(html) {
-    var result = {
-      ok: false,
-      blocked: false,
-      isSeries: false,
-      title: '',
-      id: '',
-      hls: '',
-      audio: [],
-      subtitles: [],
-      seasons: []
-    };
+      // 4K и многогигабайтные копии не потянет ни телефон, ни сам архив: берём их, только если других нет
+      var light = play.filter(function (f) { return f.height <= 1100 && f.size < 4e9; });
+      group.heavy = !light.length;
+      if (light.length) play = light;
+      group.height = play.length ? play[0].height || 480 : 0;
 
-    if (!html || typeof html !== 'string') return result;
-
-    var geoM = html.match(/недоступно для вашего региона:?\s*([A-Z]{2})?/i);
-    if (geoM && html.indexOf('hls:') === -1 && html.indexOf('seasons:') === -1) {
-      result.geo = geoM[1] || '?';
-      return result;
-    }
-
-    if (/blocked\s*:\s*true/i.test(html) && html.indexOf('seasons:') === -1 && html.indexOf('hls:') === -1) {
-      result.blocked = true;
-      return result;
-    }
-
-    var titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-    if (titleMatch) result.title = stripTags(titleMatch[1]);
-
-    var idMatch = html.match(/franchiseID\s*=\s*(\d+)/) || html.match(/\bid\s*:\s*(\d+)/);
-    if (idMatch) result.id = idMatch[1];
-
-    // Check for series playlist: seasons: [...]
-    var seasonsKeyIdx = html.indexOf('seasons:');
-    if (seasonsKeyIdx !== -1) {
-      var arrStart = html.indexOf('[', seasonsKeyIdx);
-      var rawSeasons = extractBalancedJson(html, arrStart, '[', ']');
-      if (rawSeasons) {
-        try {
-          var parsedSeasons = JSON.parse(rawSeasons);
-          if (parsedSeasons && parsedSeasons.length) {
-            result.isSeries = true;
-            // Sort seasons ascending (1, 2, 3...)
-            parsedSeasons.sort(function (a, b) {
-              return (parseInt(a.season, 10) || 0) - (parseInt(b.season, 10) || 0);
-            });
-            for (var s = 0; s < parsedSeasons.length; s++) {
-              var sObj = parsedSeasons[s];
-              if (!sObj || !sObj.episodes || !sObj.episodes.length) continue;
-              var eps = [];
-              for (var e = 0; e < sObj.episodes.length; e++) {
-                var ep = sObj.episodes[e];
-                if (!ep || !ep.hls) continue;
-                eps.push({
-                  season: String(sObj.season),
-                  episode: String(ep.episode),
-                  id: ep.id ? String(ep.id) : (sObj.season + '_' + ep.episode),
-                  title: ep.title ? String(ep.title) : ('Серия ' + ep.episode),
-                  hls: String(ep.hls),
-                  audio: parseAudioNames(ep.audio),
-                  subtitles: parseSubtitlesList(ep.cc),
-                  duration: ep.duration ? parseInt(ep.duration, 10) : 0
-                });
-              }
-              if (eps.length) {
-                result.seasons.push({
-                  season: String(sObj.season),
-                  title: 'Сезон ' + sObj.season,
-                  episodes: eps
-                });
-              }
-            }
-            if (result.seasons.length) {
-              result.ok = true;
-              return result;
-            }
-          }
-        } catch (err) {
-          // fall through to movie parser
-        }
-      }
-    }
-
-    // Movie source: { hls: "...", audio: {...}, cc: [...] }
-    var hlsMatch = html.match(/\bhls\s*:\s*"([^"]+)"/);
-    if (hlsMatch && hlsMatch[1]) {
-      result.hls = hlsMatch[1].replace(/\\\//g, '/');
-      result.ok = true;
-
-      var hlsPos = html.indexOf(hlsMatch[0]);
-      var audioIdx = html.indexOf('audio:', hlsPos);
-      if (audioIdx !== -1) {
-        var aStart = html.indexOf('{', audioIdx);
-        var rawAudio = extractBalancedJson(html, aStart, '{', '}');
-        if (rawAudio) {
-          try {
-            result.audio = parseAudioNames(JSON.parse(rawAudio));
-          } catch (e1) {}
-        }
-      }
-
-      var ccIdx = html.indexOf('cc:', hlsPos);
-      if (ccIdx !== -1) {
-        var cStart = html.indexOf('[', ccIdx);
-        var rawCc = extractBalancedJson(html, cStart, '[', ']');
-        if (rawCc) {
-          try {
-            result.subtitles = parseSubtitlesList(JSON.parse(rawCc));
-          } catch (e2) {}
-        }
-      }
-    }
-
-    return result;
-  }
-
-  // Parse kinogo.online catalog / search HTML
-  function parseKinogoCatalogHtml(html, baseUrl) {
-    var items = [];
-    var hasNext = false;
-    var base = normalizeBaseUrl(baseUrl, DEFAULT_MIRROR);
-    if (!html || typeof html !== 'string') return { items: items, hasNext: hasNext };
-
-    var chunks = html.split(/<div class="shortstoryHeader\b/i);
-    for (var i = 1; i < chunks.length; i++) {
-      var chunk = chunks[i];
-      var linkMatch = chunk.match(/<h2[^>]*>[\s\S]*?<a[^>]+href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/i);
-      if (!linkMatch) continue;
-      var url = resolveUrl(decodeHtmlEntities(linkMatch[1]), base);
-      var rawTitle = stripTags(linkMatch[2]);
-      if (!rawTitle) continue;
-
-      var yearMatch = rawTitle.match(/\((19\d{2}|20\d{2})\)/);
-      var year = yearMatch ? yearMatch[1] : '';
-      var title = rawTitle.replace(/\s*\((?:19|20)\d{2}\)\s*$/, '').trim();
-
-      var imgMatch =
-        chunk.match(/<div class="sPoster"[\s\S]{0,600}?data-src=["']([^"']+)["']/i) ||
-        chunk.match(/<div class="sPoster"[\s\S]{0,600}?src=["'](?!data:)([^"']+)["']/i);
-      var poster = imgMatch ? resolveUrl(decodeHtmlEntities(imgMatch[1]), base) : '';
-
-      var kpMatch = chunk.match(/КП:\s*([0-9.]+)/i);
-      var imdbMatch = chunk.match(/IMDb:\s*([0-9.]+)/i);
-      var rating = kpMatch ? ('КП ' + kpMatch[1]) : (imdbMatch ? ('IMDb ' + imdbMatch[1]) : '');
-
-      var isSeries = /\/serialy\//i.test(url) || /сезон/i.test(rawTitle);
-
-      items.push({
-        source: 'kinogo',
-        url: url,
-        title: title,
-        year: year,
-        poster: poster,
-        rating: rating,
-        isSeries: isSeries
+      group.quality = {};
+      play.forEach(function (f) {
+        var label = (f.height || 480) + 'p';
+        if (!group.quality[label]) group.quality[label] = fileUrl(id, f.name);
       });
-    }
+      group.url = play.length ? fileUrl(id, play[0].name) : '';
+      return group;
+    }).filter(function (group) { return group.url; });
 
-    if (/class=["'][^"']*navigation[^"']*["'][\s\S]{0,2000}Следующая|\/page\/\d+\//i.test(html)) {
-      hasNext = true;
-    }
+    videos.forEach(function (video) {
+      var seen = {};
+      video.subtitles = [];
+      subs.forEach(function (sub) {
+        var name = sub.name.replace(/\.(srt|vtt)$/i, '');
+        var tail = name.slice(video.key.length);
+        var own = name.toLowerCase().indexOf(video.key.toLowerCase()) === 0 && (!tail || /^[._\- ]/.test(tail));
+        if (!own && videos.length > 1) return;
+        // Одни и те же субтитры часто лежат и в srt, и в vtt
+        if (seen[name]) return;
+        seen[name] = true;
 
-    return { items: items, hasNext: hasNext };
+        var auto = /\.asr$/i.test(name);
+        var label = own ? tail.replace(/\.asr$/i, '').replace(/^[._\- ]+/, '') : name.split('/').pop();
+        video.subtitles.push({
+          label: auto ? 'Автоматические' + (label ? ' ' + label : '') : (label || 'Субтитры'),
+          url: fileUrl(id, sub.name, true)
+        });
+      });
+      video.subtitles.sort(function (a, b) { return /^Авто/.test(a.label) - /^Авто/.test(b.label); });
+      video.subtitles.forEach(function (sub, index) { sub.index = index; });
+    });
+
+    return videos.sort(function (a, b) {
+      return a.key.localeCompare(b.key, undefined, { numeric: true });
+    });
   }
 
-  // Parse kinogo.online detail page HTML to extract api.datavex.ws embed URL
-  function parseKinogoDetailHtml(html, pageUrl, baseUrl) {
-    var base = normalizeBaseUrl(baseUrl, DEFAULT_MIRROR);
-    var detail = {
-      title: '',
-      poster: '',
-      description: '',
-      year: '',
-      embedUrl: '',
-      pageUrl: pageUrl || ''
-    };
-    if (!html || typeof html !== 'string') return detail;
-
-    var h1 = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
-    if (h1) detail.title = stripTags(h1[1]);
-
-    var pMatch =
-      html.match(/<div class="fullimg"[\s\S]{0,500}?(?:data-src|src)=["'](?!data:)([^"']+)["']/i) ||
-      html.match(/property=["']og:image["'][^>]+content=["']([^"']+)["']/i);
-    if (pMatch) detail.poster = resolveUrl(decodeHtmlEntities(pMatch[1]), base);
-
-    var dMatch = html.match(/property=["']og:description["'][^>]+content=["']([^"']+)["']/i);
-    if (dMatch) detail.description = decodeHtmlEntities(dMatch[1]);
-
-    var yMatch = detail.title.match(/\((19\d{2}|20\d{2})\)/);
-    if (yMatch) detail.year = yMatch[1];
-
-    // Prefer Плеер 1 (api.datavex.ws / Collaps)
-    var dvMatch = html.match(/data-src=["'](https?:\/\/api\.datavex\.ws\/embed\/[^"']+)["']/i);
-    if (dvMatch) {
-      detail.embedUrl = decodeHtmlEntities(dvMatch[1]);
-    }
-
-    return detail;
+  // «Nosferatu_DVD_quality», «Charade (1963) 4K» -> только название
+  function cleanTitle(title) {
+    return text(title).toLowerCase()
+      .replace(/\(.*?\)|\[.*?\]/g, ' ')
+      .replace(/[^a-z0-9\u00c0-\u024f\u0400-\u04ff]+/g, ' ')
+      .replace(/\b(?:dvd|hd|uhd|4k|full|movie|film|quality|restored|remastered|english|version|ipod|silent|\d{3,4}p)\b/g, ' ')
+      .replace(/^\s*(?:the|a|an)\s/, ' ')
+      .replace(/\s+/g, ' ').trim();
   }
 
-  function buildEmbedUrl(opts) {
-    var host = normalizeBaseUrl(opts.embedHost, DEFAULT_EMBED_HOST);
-    if (opts.embedUrl) return opts.embedUrl;
-    if (opts.imdbId) {
-      var cleanImdb = String(opts.imdbId).trim();
-      if (cleanImdb.indexOf('tt') !== 0 && /^\d+$/.test(cleanImdb)) {
-        cleanImdb = 'tt' + cleanImdb;
-      }
-      return host + '/embed/imdb/' + encodeURIComponent(cleanImdb);
-    }
-    if (opts.kpId) {
-      return host + '/embed/kp/' + encodeURIComponent(String(opts.kpId).trim());
-    }
-    if (opts.movieId) {
-      return host + '/embed/movie/' + encodeURIComponent(String(opts.movieId).trim());
-    }
-    return '';
+  // Подходящие записи архива: сначала точное название, потом с хвостом («Nosferatu - A Symphony of Terror (1922)»)
+  function matchArchive(docs, names, year) {
+    var exact = [], loose = [];
+    var wanted = [];
+    names.forEach(function (n) { n = cleanTitle(n); if (n && wanted.indexOf(n) < 0) wanted.push(n); });
+    (docs || []).forEach(function (doc) {
+      var raw = text(first(doc.title));
+      var docYear = parseInt(first(doc.year), 10) || 0;
+      if (Math.abs(docYear - year) > 1) return;
+      if (/\b(?:trailers?|teaser|clips?|scenes?|excerpts?|review|commentary|soundtrack|part \d+|reel \d+)\b/i.test(raw)) return;
+      var title = cleanTitle(raw);
+      var bare = title.replace(new RegExp(' (?:' + (year - 1) + '|' + year + '|' + (year + 1) + ')$'), '');
+      var id = first(doc.identifier);
+      if (wanted.indexOf(title) >= 0 || wanted.indexOf(bare) >= 0) exact.push(id);
+      // Хвост принимаем, только если год в скобках или сразу за названием: иначе это часто другое видео
+      else if (wanted.some(function (w) {
+        return title.indexOf(w + ' ') === 0 && (new RegExp('[(\\[]\\s*' + docYear).test(raw) || title.indexOf(w + ' ' + docYear) === 0);
+      })) loose.push(id);
+    });
+    return exact.concat(loose);
+  }
+
+  // Длительность из TMDB отсекает отрывки и сборники
+  function fitsRuntime(seconds, runtime) {
+    if (!runtime) return seconds >= 600;
+    return seconds >= runtime * 60 * 0.6 && seconds <= runtime * 60 * 1.5;
   }
 
   // Export pure helpers when loaded under Node.js for automated testing
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
-      parseEmbedHtml: parseEmbedHtml,
-      parseKinogoCatalogHtml: parseKinogoCatalogHtml,
-      parseKinogoDetailHtml: parseKinogoDetailHtml,
-      extractBalancedJson: extractBalancedJson,
-      buildEmbedUrl: buildEmbedUrl,
-      isCloudflareChallenge: isCloudflareChallenge
+      cleanTitle: cleanTitle,
+      matchArchive: matchArchive,
+      fitsRuntime: fitsRuntime,
+      parseFiles: parseFiles
     };
   }
 
@@ -432,190 +214,66 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Storage & Settings
-  // ---------------------------------------------------------------------------
-
-  function getCatalogMode() {
-    var v = Lampa.Storage.get(STORAGE_CATALOG_MODE_KEY, DEFAULT_CATALOG_MODE);
-    return v === 'kinogo' ? 'kinogo' : 'tmdb';
-  }
-
-  function getMirror() {
-    return normalizeBaseUrl(Lampa.Storage.get(STORAGE_MIRROR_KEY, DEFAULT_MIRROR), DEFAULT_MIRROR);
-  }
-
-  function getEmbedHost() {
-    return normalizeBaseUrl(Lampa.Storage.get(STORAGE_EMBED_HOST_KEY, DEFAULT_EMBED_HOST), DEFAULT_EMBED_HOST);
-  }
-
-  function getProxy() {
-    return String(Lampa.Storage.get(STORAGE_PROXY_KEY, '') || '').trim();
-  }
-
-  function getPlayerMode() {
-    var v = Lampa.Storage.get(STORAGE_PLAYER_MODE_KEY, DEFAULT_PLAYER_MODE);
-    return (v === 'auto' || v === 'native') ? v : 'hlsjs';
-  }
-
-  function applyPlayerModeOptions(playObj) {
-    var mode = getPlayerMode();
-    if (mode === 'hlsjs') {
-      playObj.hls_type = 'hlsjs';
-      playObj.hls_manifest_timeout = 15000;
-    } else if (mode === 'native') {
-      playObj.hls_type = 'native';
-    }
-    return playObj;
-  }
-
-  function playerModeLabel(m) {
-    if (m === 'auto') return 'Авто (Lampa)';
-    if (m === 'native') return 'Нативный плеер ТВ';
-    return 'HLS.js (рекомендуется для Hisense)';
-  }
-
-  function openSettingsMenu(onChanged) {
-    var items = [
-      {
-        title: 'Источник каталога: ' + (getCatalogMode() === 'tmdb' ? 'Авто (TMDB → KinoGo)' : 'kinogo.online (HTML)'),
-        subtitle: 'На Hisense TV рекомендуется «Авто (TMDB → KinoGo)» — работает без прокси',
-        action: 'catalog_mode'
-      },
-      {
-        title: 'Режим плеера: ' + playerModeLabel(getPlayerMode()),
-        subtitle: 'Для Hisense VIDAA рекомендуется «HLS.js»',
-        action: 'player_mode'
-      },
-      {
-        title: 'Сервер Плеера 1: ' + getEmbedHost(),
-        subtitle: 'Балансер видеопотоков (по умолчанию api.datavex.ws)',
-        action: 'embed_host'
-      },
-      {
-        title: 'Зеркало kinogo.online: ' + getMirror(),
-        subtitle: 'Используется в режиме каталога kinogo.online',
-        action: 'mirror'
-      },
-      {
-        title: 'CORS-прокси: ' + (getProxy() || 'Выключен'),
-        subtitle: 'Только для режима kinogo.online HTML (Плеер 1 работает напрямую)',
-        action: 'proxy'
-      }
-    ];
-
-    Lampa.Select.show({
-      title: PLUGIN_NAME + ' — Настройки',
-      items: items,
-      onSelect: function (item) {
-        if (item.action === 'catalog_mode') {
-          var nextMode = getCatalogMode() === 'tmdb' ? 'kinogo' : 'tmdb';
-          Lampa.Storage.set(STORAGE_CATALOG_MODE_KEY, nextMode);
-          Lampa.Noty.show(PLUGIN_NAME + ': каталог — ' + (nextMode === 'tmdb' ? 'Авто (TMDB → KinoGo)' : 'kinogo.online'));
-          if (onChanged) onChanged();
-        } else if (item.action === 'player_mode') {
-          var curPm = getPlayerMode();
-          var nextPm = curPm === 'hlsjs' ? 'auto' : (curPm === 'auto' ? 'native' : 'hlsjs');
-          Lampa.Storage.set(STORAGE_PLAYER_MODE_KEY, nextPm);
-          Lampa.Noty.show(PLUGIN_NAME + ': плеер — ' + playerModeLabel(nextPm));
-          if (onChanged) onChanged();
-        } else if (item.action === 'embed_host') {
-          Lampa.Input.edit({
-            title: 'Сервер Плеера 1 (например https://api.datavex.ws)',
-            value: getEmbedHost(),
-            free: true,
-            nosave: true
-          }, function (val) {
-            if (val && String(val).trim()) {
-              Lampa.Storage.set(STORAGE_EMBED_HOST_KEY, normalizeBaseUrl(val, DEFAULT_EMBED_HOST));
-              if (onChanged) onChanged();
-            }
-          });
-        } else if (item.action === 'mirror') {
-          Lampa.Input.edit({
-            title: 'Зеркало kinogo.online',
-            value: getMirror(),
-            free: true,
-            nosave: true
-          }, function (val) {
-            if (val && String(val).trim()) {
-              Lampa.Storage.set(STORAGE_MIRROR_KEY, normalizeBaseUrl(val, DEFAULT_MIRROR));
-              if (onChanged) onChanged();
-            }
-          });
-        } else if (item.action === 'proxy') {
-          Lampa.Input.edit({
-            title: 'URL CORS-прокси (пусто = выключить)',
-            value: getProxy(),
-            free: true,
-            nosave: true
-          }, function (val) {
-            Lampa.Storage.set(STORAGE_PROXY_KEY, String(val || '').trim());
-            if (onChanged) onChanged();
-          });
-        }
-      },
-      onBack: function () {
-        Lampa.Controller.toggle('content');
-      }
-    });
-  }
-
-  // ---------------------------------------------------------------------------
   // Network Helpers
   // ---------------------------------------------------------------------------
 
-  function fetchEmbedDirect(network, embedUrl, onSuccess, onError) {
-    network.silent(
-      embedUrl,
-      function (data) {
-        var text = typeof data === 'string' ? data : '';
-        if (!text) {
-          onError('Пустой ответ от Плеера 1');
-          return;
-        }
-        onSuccess(text);
-      },
-      function (a, c) {
-        var body = (a && typeof a.responseText === 'string') ? a.responseText : '';
-        if (body && (/недоступно для вашего региона/i.test(body) || body.indexOf('hls:') !== -1 || body.indexOf('seasons:') !== -1)) {
-          onSuccess(body);
-          return;
-        }
-        var st = a ? a.status : 0;
-        var msg = (st === 404 || st === 410) ? ('Плеер 1 ответил ' + st + ': релиза нет в базе или он недоступен в вашем регионе')
-          : (network.errorDecode ? network.errorDecode(a, c) : 'Не удалось загрузить Плеер 1');
-        onError(msg);
-      },
-      false,
-      { dataType: 'text' }
-    );
+  function archiveJson(network, url, success, fail, retry) {
+    network.silent(url, function (data) {
+      // Поиск архива иногда разово отвечает {"error": ...} с кодом 200
+      if (data && !data.error) success(data);
+      else if (retry) archiveJson(network, url, success, fail, false);
+      else fail();
+    }, function () {
+      if (retry) archiveJson(network, url, success, fail, false);
+      else fail();
+    }, false, { dataType: 'json' });
   }
 
-  function fetchKinogoHtml(network, url, onSuccess, onError) {
-    var finalUrl = applyProxyUrl(url, getProxy());
-    network.silent(
-      finalUrl,
-      function (data) {
-        var text = typeof data === 'string' ? data : '';
-        if (isCloudflareChallenge(text)) {
-          onError('Cloudflare заблокировал запрос к kinogo.online. В Настройках переключите «Источник каталога» на «Авто (TMDB → KinoGo)».');
-          return;
-        }
-        onSuccess(text);
-      },
-      function (a, c) {
-        var msg = network.errorDecode ? network.errorDecode(a, c) : 'Ошибка сети (CORS/Cloudflare)';
-        onError(msg + '. Для Hisense TV используйте режим «Авто (TMDB → KinoGo)» в Настройках.');
-      },
-      false,
-      { dataType: 'text' }
-    );
+  function archiveSearch(network, names, from, to, success, fail) {
+    var seen = {};
+    var titles = names.map(function (n) {
+      return text(n).replace(/["\\]/g, ' ').replace(/\s+/g, ' ').trim();
+    }).filter(function (n) {
+      if (!n || seen[n]) return false;
+      return (seen[n] = true);
+    });
+    if (!titles.length) return success([]);
+    var query = FILTER + ' AND year:[' + from + ' TO ' + to + '] AND (' +
+      titles.map(function (n) { return 'title:"' + n + '"'; }).join(' OR ') + ')';
+    archiveJson(network, BASE + 'advancedsearch.php?q=' + encodeURIComponent(query) +
+      '&fl[]=identifier&fl[]=title&fl[]=year&sort[]=' + encodeURIComponent('downloads desc') + '&rows=500&output=json',
+    function (data) { success((data.response || {}).docs || []); }, fail, true);
+  }
+
+  function movieYear(m) {
+    return parseInt(String((m && (m.release_date || m.first_air_date)) || ''), 10) || 0;
+  }
+
+  function isTvMovie(m) {
+    return !!(m.first_air_date || m.number_of_seasons || m.media_type === 'tv' || (m.name && !m.title));
+  }
+
+  // Помечает карточки, которые есть в архиве. Один запрос на всю страницу каталога
+  function markAvailable(network, items, done) {
+    var old = items.filter(function (i) {
+      var y = movieYear(i.movie);
+      return !i.isSeries && y && y <= MAX_YEAR;
+    });
+    if (!old.length) return done(true);
+    var years = old.map(function (i) { return movieYear(i.movie); });
+    archiveSearch(network, old.map(function (i) { return i.movie.original_title || i.movie.title; }),
+      Math.min.apply(null, years) - 1, Math.min(MAX_YEAR, Math.max.apply(null, years) + 1), function (docs) {
+        old.forEach(function (i) {
+          i.free = matchArchive(docs, [i.movie.original_title, i.movie.title], movieYear(i.movie)).length > 0;
+        });
+        done(true);
+      }, function () { done(false); });
   }
 
   function fetchTmdbJson(network, endpoint, onSuccess, onError) {
     var sep = endpoint.indexOf('?') === -1 ? '?' : '&';
     var apiKey = (Lampa.TMDB && typeof Lampa.TMDB.key === 'function') ? Lampa.TMDB.key() : '';
-    var params = 'language=ru-RU' + (apiKey ? '&api_key=' + encodeURIComponent(apiKey) : '');
+    var params = (endpoint.indexOf('language=') === -1 ? 'language=ru-RU' : '') + (apiKey ? '&api_key=' + encodeURIComponent(apiKey) : '');
     var url = Lampa.TMDB.api(endpoint + sep + params);
     network.silent(
       url,
@@ -642,33 +300,6 @@
       return Lampa.TMDB.image('t/p/w300' + path);
     }
     return 'https://image.tmdb.org/t/p/w300' + path;
-  }
-
-  function resolveImdbId(network, movie, onDone) {
-    if (!movie) {
-      onDone('');
-      return;
-    }
-    if (movie.imdb_id) {
-      onDone(String(movie.imdb_id));
-      return;
-    }
-    if (!movie.id) {
-      onDone('');
-      return;
-    }
-    var isTv = !!(movie.first_air_date || movie.number_of_seasons || movie.media_type === 'tv' || (movie.name && !movie.title));
-    var endpoint = (isTv ? 'tv/' : 'movie/') + movie.id + '/external_ids';
-    fetchTmdbJson(
-      network,
-      endpoint,
-      function (data) {
-        onDone(data && data.imdb_id ? String(data.imdb_id) : '');
-      },
-      function () {
-        onDone('');
-      }
-    );
   }
 
   // ---------------------------------------------------------------------------
@@ -1097,16 +728,6 @@
         bar.append(clearBtn);
       }
 
-      var settingsBtn = $('<div class="kgo-btn selector">Настройки</div>');
-      settingsBtn.on('hover:focus', function () { lastFocused = this; scroll.update($(this), true); });
-      settingsBtn.on('hover:enter', function () {
-        openSettingsMenu(function () {
-          if (searchQuery) loadSearch(searchQuery, 1, false);
-          else loadCatalog(1, false);
-        });
-      });
-      bar.append(settingsBtn);
-
       var histBtn = $('<div class="kgo-btn selector">История</div>');
       histBtn.on('hover:focus', function () { lastFocused = this; scroll.update($(this), true); });
       histBtn.on('hover:enter', function () {
@@ -1142,8 +763,7 @@
         bar.append(hiddenBtn);
       }
 
-      var modeLabel = getCatalogMode() === 'tmdb' ? 'TMDB → Плеер 1' : getMirror().replace(/^https?:\/\//, '');
-      bar.append('<div class="kgo-status">' + escapeHtml(modeLabel) + ' · стр. ' + currentPage + '</div>');
+      bar.append('<div class="kgo-status">Internet Archive · стр. ' + currentPage + '</div>');
     }
 
     function renderCategories() {
@@ -1182,7 +802,7 @@
         (function (item) {
           var disliked = kgoItemDisliked(item);
           if (disliked && !searchQuery) return;
-          var badgeLeft = item.isSeries ? '<div class="kgo-badge kgo-badge-left">Сериал</div>' : '';
+          var badgeLeft = item.isSeries ? '<div class="kgo-badge kgo-badge-left">Сериал</div>' : (item.free && searchQuery ? '<div class="kgo-badge kgo-badge-left">Бесплатно</div>' : '');
           var badgeRight = item.rating ? '<div class="kgo-badge">' + escapeHtml(item.rating) + '</div>' : '';
           var posterHtml = item.poster ? '<img src="' + escapeHtml(item.poster) + '" alt="">' : '';
           var watchedBadge = kgoItemWatched(item) ? '<div class="kgo-card-watched">\u2713</div>' : '';
@@ -1205,16 +825,8 @@
 
           card.on('hover:enter', function () {
             kgoRemember(item);
-            if (item.source === 'kinogo' && item.url) {
-              Lampa.Activity.push({
-                url: '',
-                title: item.title + ' — ' + PLUGIN_NAME,
-                component: 'kinogo_online_detail',
-                kinogo_url: item.url,
-                fallback_title: item.title,
-                fallback_poster: item.poster,
-                page: 1
-              });
+            if (!item.movie) {
+              Lampa.Noty.show('Эта запись из старой версии. Найдите фильм через поиск.');
             } else if (item.movie) {
               Lampa.Activity.push({
                 url: '',
@@ -1297,74 +909,37 @@
       return out;
     }
 
-    function loadCatalog(page, append) {
+    function loadCatalog(page, append, tries, found) {
       if (loading || destroyed) return;
       loading = true;
       setLoader(true);
       emptyBox.hide();
 
-      if (getCatalogMode() === 'tmdb') {
-        var sep = activeCat.tmdbPath.indexOf('?') === -1 ? '?' : '&';
-        var endpoint = activeCat.tmdbPath + sep + 'page=' + page;
-        fetchTmdbJson(
-          network,
-          endpoint,
-          function (data) {
+      fetchTmdbJson(
+        network,
+        activeCat.tmdbPath + '&page=' + page,
+        function (data) {
+          if (destroyed) return;
+          var items = mapTmdbResults(data.results || []);
+          markAvailable(network, items, function (checked) {
             if (destroyed) return;
             loading = false;
             setLoader(false);
             currentPage = page;
             hasNext = data.total_pages ? page < data.total_pages : false;
             if (!append) { grid.empty(); lastFocused = null; }
+            // Если архив не ответил, показываем всё: доступность проверится в карточке
+            if (checked) items = items.filter(function (i) { return i.free; });
+            var filled = (found || 0) + items.length;
+            appendCards(items);
             renderCategories();
             renderBar();
-            var items = mapTmdbResults(data.results || []);
-            if (!items.length && !append) {
-              emptyBox.text('Каталог пуст.').show();
-            } else {
-              appendCards(items);
-            }
             renderMoreButton();
             setFocusCollection();
-          },
-          function (errMsg) {
-            if (destroyed) return;
-            loading = false;
-            setLoader(false);
-            renderCategories();
-            renderBar();
-            if (!append) { grid.empty(); emptyBox.text('Ошибка загрузки каталога: ' + errMsg).show(); }
-            Lampa.Noty.show(PLUGIN_NAME + ': ' + errMsg);
-            setFocusCollection();
-          }
-        );
-        return;
-      }
-
-      var mirror = getMirror();
-      var path = activeCat.kinogoPath || '/';
-      var url = page > 1 ? (mirror + path + 'page/' + page + '/') : (mirror + path);
-
-      fetchKinogoHtml(
-        network,
-        url,
-        function (html) {
-          if (destroyed) return;
-          loading = false;
-          setLoader(false);
-          var parsed = parseKinogoCatalogHtml(html, mirror);
-          currentPage = page;
-          hasNext = parsed.hasNext && parsed.items.length > 0;
-          if (!append) { grid.empty(); lastFocused = null; }
-          renderCategories();
-          renderBar();
-          if (!parsed.items.length && !append) {
-            emptyBox.text('Не удалось разобрать каталог ' + mirror).show();
-          } else {
-            appendCards(parsed.items);
-          }
-          renderMoreButton();
-          setFocusCollection();
+            if (!grid.children().length && !hasNext) emptyBox.text('Каталог пуст.').show();
+            // На странице могло почти ничего не найтись в архиве, добираем следующими
+            if (checked && hasNext && filled < 12 && (tries || 0) < 5) loadCatalog(page + 1, true, (tries || 0) + 1, filled);
+          });
         },
         function (errMsg) {
           if (destroyed) return;
@@ -1372,7 +947,7 @@
           setLoader(false);
           renderCategories();
           renderBar();
-          if (!append) { grid.empty(); emptyBox.text(errMsg).show(); }
+          if (!append) { grid.empty(); emptyBox.text('Ошибка загрузки каталога: ' + errMsg).show(); }
           Lampa.Noty.show(PLUGIN_NAME + ': ' + errMsg);
           setFocusCollection();
         }
@@ -1385,65 +960,26 @@
       setLoader(true);
       emptyBox.hide();
 
-      if (getCatalogMode() === 'tmdb') {
-        var endpoint = 'search/multi?query=' + encodeURIComponent(query) + '&page=' + page;
-        fetchTmdbJson(
-          network,
-          endpoint,
-          function (data) {
+      fetchTmdbJson(
+        network,
+        'search/multi?query=' + encodeURIComponent(query) + '&page=' + page,
+        function (data) {
+          if (destroyed) return;
+          var items = mapTmdbResults(data.results || []);
+          markAvailable(network, items, function (checked) {
             if (destroyed) return;
             loading = false;
             setLoader(false);
             currentPage = page;
             hasNext = data.total_pages ? page < data.total_pages : false;
             if (!append) { grid.empty(); lastFocused = null; }
+            appendCards(items);
             renderCategories();
             renderBar();
-            var items = mapTmdbResults(data.results || []);
-            if (!items.length && !append) {
-              emptyBox.text('По запросу «' + query + '» ничего не найдено.').show();
-            } else {
-              appendCards(items);
-            }
             renderMoreButton();
             setFocusCollection();
-          },
-          function (errMsg) {
-            if (destroyed) return;
-            loading = false;
-            setLoader(false);
-            renderCategories();
-            renderBar();
-            if (!append) { grid.empty(); emptyBox.text('Ошибка поиска: ' + errMsg).show(); }
-            Lampa.Noty.show(PLUGIN_NAME + ': ' + errMsg);
-            setFocusCollection();
-          }
-        );
-        return;
-      }
-
-      var mirror = getMirror();
-      var url = mirror + '/index.php?do=search&subaction=search&story=' + encodeURIComponent(query) + (page > 1 ? ('&search_start=' + page) : '');
-      fetchKinogoHtml(
-        network,
-        url,
-        function (html) {
-          if (destroyed) return;
-          loading = false;
-          setLoader(false);
-          var parsed = parseKinogoCatalogHtml(html, mirror);
-          currentPage = page;
-          hasNext = parsed.hasNext && parsed.items.length > 0;
-          if (!append) { grid.empty(); lastFocused = null; }
-          renderCategories();
-          renderBar();
-          if (!parsed.items.length && !append) {
-            emptyBox.text('По запросу «' + query + '» ничего не найдено.').show();
-          } else {
-            appendCards(parsed.items);
-          }
-          renderMoreButton();
-          setFocusCollection();
+            if (!grid.children().length) emptyBox.text('По запросу «' + query + '» ничего не найдено.').show();
+          });
         },
         function (errMsg) {
           if (destroyed) return;
@@ -1451,7 +987,7 @@
           setLoader(false);
           renderCategories();
           renderBar();
-          if (!append) { grid.empty(); emptyBox.text(errMsg).show(); }
+          if (!append) { grid.empty(); emptyBox.text('Ошибка поиска: ' + errMsg).show(); }
           Lampa.Noty.show(PLUGIN_NAME + ': ' + errMsg);
           setFocusCollection();
         }
@@ -1573,7 +1109,7 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Detail & Player Component (Movies & Series via api.datavex.ws direct HLS)
+  // Detail & Player Component (фильмы из Internet Archive)
   // ---------------------------------------------------------------------------
 
   function KinogoDetailComponent(object) {
@@ -1583,16 +1119,14 @@
     var wrap = $('<div class="kgo-wrap"></div>');
     var bar = $('<div class="kgo-bar"></div>');
     var headerBox = $('<div></div>');
-    var seasonsBox = $('<div class="kgo-seasons"></div>');
     var episodesBox = $('<div class="kgo-episodes"></div>');
     var emptyBox = $('<div class="kgo-empty" style="display:none;"></div>');
 
-    var embedData = null;
-    var activeSeason = null;
-    var activeVoiceFilter = '';
+    var video = null;
     var metaTitle = '';
     var metaPoster = '';
     var metaDesc = '';
+    var metaYear = 0;
     var metaId = '';
     var metaKeys = [];
     var lastPlayedKey = '';
@@ -1601,7 +1135,6 @@
 
     wrap.append(bar);
     wrap.append(headerBox);
-    wrap.append(seasonsBox);
     wrap.append(episodesBox);
     wrap.append(emptyBox);
     scroll.append(wrap);
@@ -1624,7 +1157,7 @@
     }
 
     function getTimelineHash(seasonNum, episodeNum) {
-      return kgoTitleHash(metaId || (embedData && embedData.id) || metaTitle, seasonNum, episodeNum);
+      return kgoTitleHash(metaId || metaTitle, seasonNum, episodeNum);
     }
 
     function syncTitleIndex(anyProgress) {
@@ -1635,7 +1168,7 @@
 
     function buildRow(key, titleText, subText, hash, onPlay) {
       var st = kgoWatchState(hash);
-      var right = 'HLS';
+      var right = '';
       var barHtml = '';
       if (st.state === 'watched') {
         right = '<span class="kgo-watched-badge">\u2713 Просмотрено</span>';
@@ -1679,8 +1212,8 @@
     }
 
     function rerenderControls() {
-      if (!embedData || !embedData.ok) return;
-      if (embedData.isSeries) renderSeriesControls(); else renderMovieControls();
+      if (!video) return;
+      renderMovieControls();
       if (lastPlayedKey) {
         var t = episodesBox.find('[data-kgo-key="' + lastPlayedKey + '"]');
         if (t.length) lastFocused = t[0];
@@ -1709,68 +1242,17 @@
       });
       bar.append(seenBtn);
 
-      var settingsBtn = $('<div class="kgo-btn selector">Настройки</div>');
-      settingsBtn.on('hover:focus', function () { lastFocused = this; scroll.update($(this), true); });
-      settingsBtn.on('hover:enter', function () {
-        openSettingsMenu(function () {});
-      });
-      bar.append(settingsBtn);
-
-      if (embedData && embedData.ok) {
-        var voices = getAvailableVoices();
-        if (voices.length > 1) {
-          var vBtn = $('<div class="kgo-btn selector">Озвучки (' + voices.length + ')</div>');
-          vBtn.on('hover:focus', function () { lastFocused = this; scroll.update($(this), true); });
-          vBtn.on('hover:enter', function () {
-            var items = [{ title: 'Все озвучки (переключение в плеере)', value: '', selected: !activeVoiceFilter }];
-            for (var i = 0; i < voices.length; i++) {
-              items.push({
-                title: voices[i],
-                subtitle: 'Доступно в аудиодорожках плеера',
-                value: voices[i],
-                selected: activeVoiceFilter === voices[i]
-              });
-            }
-            Lampa.Select.show({
-              title: 'Доступные озвучки',
-              items: items,
-              onSelect: function (sel) {
-                activeVoiceFilter = sel.value || '';
-                Lampa.Noty.show(sel.value ? ('Озвучка «' + sel.value + '» — выберите её в меню аудиодорожек плеера') : 'Показаны все озвучки');
-                Lampa.Controller.toggle('content');
-              },
-              onBack: function () {
-                Lampa.Controller.toggle('content');
-              }
-            });
-          });
-          bar.append(vBtn);
-        }
-      }
-
-      bar.append('<div class="kgo-status">' + PLUGIN_NAME + ' · Плеер 1 (HLS)</div>');
-    }
-
-    function getAvailableVoices() {
-      if (!embedData) return [];
-      if (!embedData.isSeries) return embedData.audio || [];
-      if (activeSeason && activeSeason.episodes && activeSeason.episodes.length) {
-        return activeSeason.episodes[0].audio || [];
-      }
-      return [];
+      bar.append('<div class="kgo-status">' + PLUGIN_NAME + ' · Internet Archive</div>');
     }
 
     function renderHeader() {
       setTimeout(kgoLayerUpdate, 0);
       headerBox.empty();
-      var title = metaTitle || (embedData && embedData.title) || PLUGIN_NAME;
-      var voices = getAvailableVoices();
-      var voiceLine = voices.length ? ('Озвучки: ' + voices.slice(0, 6).join(', ') + (voices.length > 6 ? ' и др.' : '')) : '';
-      var subCount = !embedData ? 0 : (embedData.isSeries ? ((activeSeason && activeSeason.episodes[0] && activeSeason.episodes[0].subtitles.length) || 0) : (embedData.subtitles ? embedData.subtitles.length : 0));
-      var subLine = subCount ? ('Субтитры: ' + subCount + ' дор.') : '';
+      var title = metaTitle || PLUGIN_NAME;
       var metaParts = [];
-      if (voiceLine) metaParts.push(voiceLine);
-      if (subLine) metaParts.push(subLine);
+      if (metaYear) metaParts.push(String(metaYear));
+      if (video) metaParts.push(Math.round(video.length / 60) + ' мин');
+      if (video && video.subtitles.length) metaParts.push('Субтитры: ' + video.subtitles.length);
 
       var posterHtml = metaPoster ? '<div class="kgo-detail-poster"><img src="' + escapeHtml(metaPoster) + '" alt=""></div>' : '';
       var html =
@@ -1785,204 +1267,93 @@
       headerBox.append(html);
     }
 
-    function buildPlayObject(title, hlsUrl, subtitles, hash) {
-      var obj = applyPlayerModeOptions({
-        title: title,
-        url: hlsUrl,
-        quality: { 'Авто (HLS)': hlsUrl },
-        timeline: Lampa.Timeline ? Lampa.Timeline.view(hash) : undefined
-      });
-      if (subtitles && subtitles.length) {
-        obj.subtitles = subtitles;
-      }
-      return obj;
-    }
-
     function renderMovieControls() {
       setTimeout(kgoLayerUpdate, 0);
-      seasonsBox.empty();
       episodesBox.empty();
-      if (!embedData || !embedData.hls) return;
+      if (!video) return;
 
-      var title = metaTitle || embedData.title || PLUGIN_NAME;
       var hash = getTimelineHash('0', '1');
-      var voiceSub = embedData.audio && embedData.audio.length
-        ? ('Аудиодорожки: ' + embedData.audio.slice(0, 5).join(', '))
-        : 'HLS-поток (Авто качество)';
-
-      var built = buildRow('m', 'Смотреть: ' + title, voiceSub, hash, function () {
-        var playObj = buildPlayObject(title, embedData.hls, embedData.subtitles, hash);
+      var qualities = Object.keys(video.quality).join(', ');
+      var built = buildRow('m', 'Смотреть: ' + metaTitle, 'Качество: ' + qualities + '. Язык может быть оригинальным', hash, function () {
+        var playObj = {
+          title: metaTitle,
+          url: video.url,
+          quality: Lampa.Arrays.clone(video.quality),
+          timeline: Lampa.Timeline ? Lampa.Timeline.view(hash) : undefined
+        };
+        if (video.subtitles.length) playObj.subtitles = Lampa.Arrays.clone(video.subtitles);
         Lampa.Player.play(playObj);
         Lampa.Player.playlist([playObj]);
       });
-      var row = built.row;
       syncTitleIndex(built.state !== 'none');
-      episodesBox.append(row);
+      episodesBox.append(built.row);
     }
 
-    function renderSeriesControls() {
-      setTimeout(kgoLayerUpdate, 0);
-      seasonsBox.empty();
-      episodesBox.empty();
-      if (!embedData || !embedData.seasons || !embedData.seasons.length) return;
-
-      for (var s = 0; s < embedData.seasons.length; s++) {
-        (function (seasonObj) {
-          var isAct = activeSeason && activeSeason.season === seasonObj.season;
-          var sEps = seasonObj.episodes || [];
-          var sW = 0;
-          for (var q = 0; q < sEps.length; q++) {
-            if (kgoWatchState(getTimelineHash(sEps[q].season, sEps[q].episode)).state === 'watched') sW++;
-          }
-          var sLabel = escapeHtml(seasonObj.title) + (sEps.length && sW === sEps.length ? ' \u2713' : (sW > 0 ? ' \u00b7 ' + sW + '/' + sEps.length : ' (' + sEps.length + ')'));
-          var btn = $('<div class="kgo-btn selector' + (isAct ? ' active' : '') + '">' + sLabel + '</div>');
-          btn.on('hover:focus', function () { lastFocused = this; scroll.update($(this), true); });
-          btn.on('hover:enter', function () {
-            activeSeason = seasonObj;
-            renderBar();
-            renderHeader();
-            renderSeriesControls();
-            setFocusCollection();
-          });
-          seasonsBox.append(btn);
-        })(embedData.seasons[s]);
-      }
-
-      if (!activeSeason) activeSeason = embedData.seasons[0];
-      var eps = activeSeason.episodes || [];
-      var baseTitle = metaTitle || embedData.title || PLUGIN_NAME;
-      var anyProg = false;
-
-      for (var i = 0; i < eps.length; i++) {
-        (function (ep, idx) {
-          var hash = getTimelineHash(ep.season, ep.episode);
-          var epTitle = 'Серия ' + ep.episode;
-          var subInfo = ep.audio && ep.audio.length
-            ? ('Озвучки: ' + ep.audio.slice(0, 4).join(', '))
-            : 'HLS';
-          var built = buildRow('s' + ep.season + 'e' + ep.episode, epTitle, subInfo, hash, function () {
-            var playlist = [];
-            for (var j = 0; j < eps.length; j++) {
-              var eItem = eps[j];
-              var eHash = getTimelineHash(eItem.season, eItem.episode);
-              var eTitle = baseTitle + ' — S' + eItem.season + 'E' + eItem.episode;
-              playlist.push(buildPlayObject(eTitle, eItem.hls, eItem.subtitles, eHash));
-            }
-            Lampa.Player.play(playlist[idx]);
-            Lampa.Player.playlist(playlist);
-          });
-          var row = built.row;
-          if (built.state !== 'none') anyProg = true;
-          episodesBox.append(row);
-        })(eps[i], i);
-      }
-      if (anyProg) syncTitleIndex(true);
-    }
-
-    function loadEmbed(embedUrl) {
+    function finish(message) {
       if (destroyed) return;
-      if (!embedUrl) {
-        setLoader(false);
-        renderBar();
-        renderHeader();
-        emptyBox.text('Для этого релиза не найден IMDb/КиноПоиск ID или ссылка на Плеер 1.').show();
-        setFocusCollection();
-        return;
+      setLoader(false);
+      lastFocused = null;
+      renderBar();
+      renderHeader();
+      if (message) emptyBox.text(message).show();
+      else {
+        emptyBox.hide();
+        renderMovieControls();
+        lastFocused = episodesBox.children()[0];
       }
-
-      setLoader(true);
-      emptyBox.hide();
-      seasonsBox.empty();
-      episodesBox.empty();
-
-      fetchEmbedDirect(
-        network,
-        embedUrl,
-        function (html) {
-          if (destroyed) return;
-          setLoader(false);
-
-          embedData = parseEmbedHtml(html);
-          if (!embedData.ok) {
-            renderBar();
-            renderHeader();
-            emptyBox.text(embedData.geo
-              ? ('Плеер 1 (api.datavex.ws) недоступен для вашего региона (' + embedData.geo + '). Нужен VPN/прокси с IP из СНГ.')
-              : embedData.blocked
-              ? 'Видео заблокировано правообладателем в Плеере 1.'
-              : 'Видео не найдено в базе KinoGo (Плеер 1) для этого релиза.'
-            ).show();
-            setFocusCollection();
-            return;
-          }
-
-          if (embedData.isSeries && embedData.seasons.length) {
-            activeSeason = embedData.seasons[0];
-          }
-          lastFocused = null;
-          renderBar();
-          renderHeader();
-          if (embedData.isSeries) {
-            renderSeriesControls();
-          } else {
-            renderMovieControls();
-          }
-          setFocusCollection();
-        },
-        function (errMsg) {
-          if (destroyed) return;
-          setLoader(false);
-          renderBar();
-          renderHeader();
-          emptyBox.text('Не удалось загрузить поток KinoGo (Плеер 1): ' + errMsg).show();
-          Lampa.Noty.show(PLUGIN_NAME + ': ' + errMsg);
-          setFocusCollection();
-        }
-      );
+      setFocusCollection();
     }
 
-    function loadFromKinogoPage(pageUrl) {
-      setLoader(true);
-      emptyBox.hide();
-      var mirror = getMirror();
-      fetchKinogoHtml(
-        network,
-        pageUrl,
-        function (html) {
+    var NOT_FREE = 'Бесплатно недоступен. В Internet Archive есть в основном старые фильмы, до ' + MAX_YEAR + ' года.';
+    var NO_ANSWER = 'Internet Archive не отвечает. Проверьте интернет и откройте фильм ещё раз.';
+
+    // Одного фильма в архиве бывает несколько копий, сравниваем первые и берём лучшую
+    function tryArchive(ids, runtime) {
+      if (!ids.length) return finish(NOT_FREE);
+      ids = ids.slice(0, 6);
+      var left = ids.length, failed = 0, best = null, bestScore = -1;
+
+      function ready() {
+        if (destroyed || --left) return;
+        video = best;
+        finish(best ? '' : (failed === ids.length ? NO_ANSWER : NOT_FREE));
+      }
+
+      ids.forEach(function (id, order) {
+        archiveJson(network, BASE + 'metadata/' + encodeURIComponent(id), function (data) {
+          (data.files ? parseFiles(id, data.files) : []).forEach(function (v) {
+            if (!fitsRuntime(v.length, runtime)) return;
+            // Качество важнее, при равном - субтитры, затем порядок выдачи
+            var score = (v.heavy ? 0 : v.height * 100) + (v.subtitles.length ? 10 : 0) + (9 - order);
+            if (score > bestScore) { bestScore = score; best = v; }
+          });
+          ready();
+        }, function () { failed++; ready(); }, true);
+      });
+    }
+
+    function findInArchive(m) {
+      metaYear = movieYear(m);
+      if (isTvMovie(m) || !metaYear || metaYear > MAX_YEAR) return finish(NOT_FREE);
+
+      function search(names, runtime) {
+        if (destroyed) return;
+        archiveSearch(network, names, metaYear - 1, Math.min(MAX_YEAR, metaYear + 1), function (docs) {
           if (destroyed) return;
-          var d = parseKinogoDetailHtml(html, pageUrl, mirror);
-          if (d.title) metaTitle = d.title;
-          if (d.poster) metaPoster = d.poster;
-          if (d.description) metaDesc = d.description;
-          if (d.embedUrl) {
-            loadEmbed(d.embedUrl);
-          } else {
-            setLoader(false);
-            renderBar();
-            renderHeader();
-            emptyBox.text('На странице kinogo.online не найден Плеер 1 (api.datavex.ws) — возможно, доступен только трейлер.').show();
-            setFocusCollection();
-          }
-        },
-        function (errMsg) {
-          if (destroyed) return;
-          setLoader(false);
-          renderBar();
-          renderHeader();
-          emptyBox.text(errMsg).show();
-          setFocusCollection();
-        }
-      );
+          tryArchive(matchArchive(docs, names, metaYear), runtime);
+        }, function () { finish(NO_ANSWER); });
+      }
+
+      var names = [m.original_title, m.title].filter(Boolean);
+      // В архиве названия чаще английские, а у иностранных фильмов оригинальное другое
+      if (!m.id) return search(names, m.runtime || 0);
+      fetchTmdbJson(network, 'movie/' + m.id + '?language=en-US', function (en) {
+        search([en.title, en.original_title].concat(names).filter(Boolean), en.runtime || m.runtime || 0);
+      }, function () { search(names, m.runtime || 0); });
     }
 
     this.create = function () {
-      if (object.kinogo_url) {
-        metaTitle = object.fallback_title || '';
-        metaPoster = object.fallback_poster || '';
-        metaId = object.kinogo_url;
-        addMetaKey('url:' + object.kinogo_url);
-        loadFromKinogoPage(object.kinogo_url);
-      } else if (object.movie) {
+      if (object.movie) {
         var m = object.movie;
         metaTitle = m.title || m.name || m.original_title || m.original_name || '';
         metaPoster = m.poster_path ? tmdbPoster(m.poster_path) : (m.img || '');
@@ -1996,25 +1367,7 @@
           rating: m.vote_average ? ('\u2605 ' + Number(m.vote_average).toFixed(1)) : '' });
 
         setLoader(true);
-        if (m.imdb_id) {
-          loadEmbed(buildEmbedUrl({ embedHost: getEmbedHost(), imdbId: m.imdb_id }));
-        } else if (m.kinopoisk_id) {
-          loadEmbed(buildEmbedUrl({ embedHost: getEmbedHost(), kpId: m.kinopoisk_id }));
-        } else {
-          resolveImdbId(network, m, function (imdbId) {
-            if (destroyed) return;
-            if (imdbId) {
-              metaId = imdbId;
-              loadEmbed(buildEmbedUrl({ embedHost: getEmbedHost(), imdbId: imdbId }));
-            } else {
-              setLoader(false);
-              renderBar();
-              renderHeader();
-              emptyBox.text('Не удалось получить IMDb ID для «' + metaTitle + '».').show();
-              setFocusCollection();
-            }
-          });
-        }
+        findInArchive(m);
       } else {
         renderBar();
         emptyBox.text('Не указан релиз для просмотра.').show();
@@ -2023,7 +1376,7 @@
     };
 
     this.start = function () {
-      if (embedData && embedData.ok) {
+      if (video) {
         renderBar();
         rerenderControls();
       }
@@ -2066,7 +1419,7 @@
       type: 'video',
       version: PLUGIN_VERSION,
       name: PLUGIN_NAME,
-      description: 'Фильмы и сериалы KinoGo (Плеер 1 — прямые HLS-потоки с озвучками и субтитрами)',
+      description: 'Бесплатное старое кино из Internet Archive',
       component: 'kinogo_online_catalog'
     };
 

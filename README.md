@@ -1,6 +1,6 @@
-# Lampa KinoGo (kinogo.online)
+# Lampa KinoGo
 
-Плагин для Lampa TV (совместим с Hisense VIDAA, ES5, без прокси).
+Бесплатное старое кино (до 1975 года) из Internet Archive в Lampa TV. Совместим с Hisense VIDAA, ES5, без прокси.
 
 ## Установка
 Lampa → Настройки → Расширения → Добавить плагин, вставьте ссылку:
