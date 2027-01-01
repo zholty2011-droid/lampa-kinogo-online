@@ -305,10 +305,12 @@
         return b.index - a.index;
       });
       var selected = hlsCandidates[0];
-      result.hls = selected.url;
-      result.ok = true;
+      // Fail closed when the only candidate is surrounded by ad markers.
+      if (selected.score >= 0) {
+        result.hls = selected.url;
+        result.ok = true;
 
-      var hlsPos = selected.index;
+        var hlsPos = selected.index;
       var audioIdx = html.indexOf('audio:', hlsPos);
       if (audioIdx !== -1 && audioIdx - hlsPos < 1200) {
         var aStart = html.indexOf('{', audioIdx);
@@ -329,6 +331,7 @@
             result.subtitles = parseSubtitlesList(JSON.parse(rawCc));
           } catch (e2) {}
         }
+      }
       }
     }
 
