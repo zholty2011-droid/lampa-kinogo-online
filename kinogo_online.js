@@ -10,7 +10,7 @@
 
   var PLUGIN_ID = 'kinogo_online';
   var PLUGIN_NAME = 'KinoGo';
-  var PLUGIN_VERSION = '1.2.0';
+  var PLUGIN_VERSION = '1.3.0';
   function kgoLayerUpdate() { try { if (window.Lampa && Lampa.Layer && typeof Lampa.Layer.update === 'function') Lampa.Layer.update(); } catch (e) {} }
 
   var STORAGE_CATALOG_MODE_KEY = 'kinogo_online_catalog_mode';
@@ -415,6 +415,44 @@
     return '';
   }
 
+  // ---------------------------------------------------------------------------
+  // Реклама вместо кусков фильма. Неподвижная заставка сжимается сильнее фильма,
+  // а её куски почти одного веса. spots: [{ start, dur, mbps }], тяжелее maxMbps - точно фильм.
+  // ---------------------------------------------------------------------------
+  var AD_SPREAD = 0.05;     // насколько могут отличаться куски заставки
+  var AD_MIN_SPOTS = 3;     // меньше совпадений - случайность
+  var AD_VS_FILM = 0.55;    // заставка должна быть заметно легче остального фильма
+
+  function detectAdSpots(spots, maxMbps) {
+    var n = spots.length, best = [], i, j;
+    for (i = 0; i < n; i++) {
+      var base = spots[i].mbps, group = [];
+      if (!(base <= maxMbps)) continue;
+      for (j = 0; j < n; j++) if (spots[j].mbps >= base && spots[j].mbps <= base * (1 + AD_SPREAD)) group.push(j);
+      if (group.length > best.length) best = group;
+    }
+    var none = { percent: 0, ranges: [] };
+    if (best.length < AD_MIN_SPOTS) return none;
+
+    var others = [], top = 0;
+    for (i = 0; i < n; i++) {
+      if (best.indexOf(i) < 0) others.push(spots[i].mbps);
+      else top = Math.max(top, spots[i].mbps);
+    }
+    others.sort(function (a, b) { return a - b; });
+    // Весь фильм из одинаковых кусков - заставка целиком, иначе сравниваем с остальным фильмом
+    if (best.length < n * 0.8 && top > others[Math.floor(others.length / 2)] * AD_VS_FILM) return none;
+
+    var ranges = [], last = -2;
+    for (i = 0; i < best.length; i++) {
+      var k = best[i];
+      if (k === last + 1) ranges[ranges.length - 1].to = spots[k].start + spots[k].dur;
+      else ranges.push({ from: spots[k].start, to: spots[k].start + spots[k].dur });
+      last = k;
+    }
+    return { percent: Math.round(best.length / n * 100), ranges: ranges };
+  }
+
   // Export pure helpers when loaded under Node.js for automated testing
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
@@ -424,7 +462,7 @@
       extractBalancedJson: extractBalancedJson,
       buildEmbedUrl: buildEmbedUrl,
       isCloudflareChallenge: isCloudflareChallenge,
-      kgoCheckStub: kgoCheckStub
+      detectAdSpots: detectAdSpots
     };
   }
 
@@ -469,17 +507,6 @@
     return playObj;
   }
 
-  // ---------------------------------------------------------------------------
-  // Проверка на заглушку: балансер может отдать рекламную заставку длиной в фильм.
-  // Неподвижная картинка сжимается намного сильнее фильма, поэтому смотрим на вес
-  // сегментов из разных мест и на то, насколько он одинаков. При любой неясности считаем, что это фильм.
-  // ---------------------------------------------------------------------------
-  var STUB_MAX_MBPS = 1.2;   // тяжелее - точно фильм
-  var STUB_SURE_MBPS = 0.4;  // легче - заглушка
-  var STUB_SPREAD = 0.1;     // между ними - заглушка, если куски почти одного веса
-  var STUB_MIN_HEIGHT = 700;
-  var STUB_TIMEOUT = 8000;
-
   function kgoAbsUrl(uri, base) {
     if (/^https?:\/\//i.test(uri)) return uri;
     var origin = (base.match(/^https?:\/\/[^\/?#]+/i) || [''])[0];
@@ -489,75 +516,99 @@
     return clean.slice(0, clean.lastIndexOf('/') + 1) + uri;
   }
 
-  // done(true) - похоже на заглушку, done(false) - фильм или не удалось понять
-  function kgoCheckStub(url, done) {
-    var finished = false, active = [];
+  var CHECK_SPOTS = 24;
+  var CHECK_MBPS = 1.2;       // для 720p: тяжелее - точно фильм
+  var CHECK_TIMEOUT = 10000;
 
-    function finish(stub) {
+  // done(null) - проверить не удалось, done({ percent, ranges }) - результат
+  function kgoCheckAds(url, done) {
+    var finished = false, active = [], spots = [], waiting = 0, limit = 0;
+
+    function finish() {
       if (finished) return;
       finished = true;
       clearTimeout(timer);
       for (var i = 0; i < active.length; i++) { try { active[i].abort(); } catch (e) {} }
-      done(stub);
+      var got = spots.filter(function (s) { return s.mbps; });
+      done(got.length && got.length >= spots.length * 0.6 ? detectAdSpots(got, limit) : null);
     }
 
-    var timer = setTimeout(function () { finish(false); }, STUB_TIMEOUT);
+    var timer = setTimeout(finish, CHECK_TIMEOUT);
 
-    function request(u, limit, ok) {
+    function loadText(u, ok) {
       if (finished) return;
-      try {
-        var x = new XMLHttpRequest();
-        active.push(x);
-        x.open('GET', u, true);
-        if (limit) {
-          x.responseType = 'arraybuffer';
-          // Кусок уже тяжелее порога - это фильм, докачивать незачем
-          x.onprogress = function (e) { if (e.loaded > limit) finish(false); };
-        }
-        x.onerror = function () { finish(false); };
-        x.onload = function () {
-          if (finished) return;
-          if (x.status !== 200) return finish(false);
-          try { ok(limit ? x.response.byteLength : x.responseText, x.responseURL || u); } catch (e) { finish(false); }
-        };
-        x.send();
-      } catch (e) { finish(false); }
+      var x = new XMLHttpRequest();
+      active.push(x);
+      x.onerror = finish;
+      x.onload = function () {
+        if (finished) return;
+        if (x.status !== 200) return finish();
+        try { ok(x.responseText, x.responseURL || u); } catch (e) { finish(); }
+      };
+      try { x.open('GET', u, true); x.send(); } catch (e) { finish(); }
     }
 
-    request(url, 0, function (text, base) {
+    // Вес куска обычно известен из заголовков, сам кусок тогда не качаем
+    function measure(u, spot) {
+      var heavy = limit * 1000000 / 8 * spot.dur, over = false;
+      var x = new XMLHttpRequest();
+      active.push(x);
+
+      function result(size) {
+        if (over || finished) return;
+        over = true;
+        if (size) spot.mbps = size * 8 / 1000000 / spot.dur;
+        try { x.abort(); } catch (e) {}
+        if (--waiting === 0) finish();
+      }
+
+      x.onreadystatechange = function () {
+        if (x.readyState !== 2) return;
+        if (x.status !== 200) return result(0);
+        var size = x.getResponseHeader('Content-Encoding') ? 0 : parseInt(x.getResponseHeader('Content-Length'), 10);
+        if (size) result(size);
+      };
+      x.onprogress = function (e) { if (e.loaded > heavy) result(Infinity); };
+      x.onload = function () { result(x.status === 200 && x.response ? x.response.byteLength : 0); };
+      x.onerror = function () { result(0); };
+      try { x.open('GET', u, true); x.responseType = 'arraybuffer'; x.send(); } catch (e) { result(0); }
+    }
+
+    loadText(url, function (text, base) {
       var lines = text.split(/\r?\n/), best = null;
       for (var i = 0; i < lines.length; i++) {
         var m = /^#EXT-X-STREAM-INF:.*RESOLUTION=\d+x(\d+)/.exec(lines[i]);
         if (m && lines[i + 1] && (!best || +m[1] > best.h)) best = { h: +m[1], uri: lines[i + 1].trim() };
       }
-      if (!best || best.h < STUB_MIN_HEIGHT) return finish(false);
+      if (!best) return finish();
 
-      request(kgoAbsUrl(best.uri, base), 0, function (list, listBase) {
-        if (list.indexOf('#EXT-X-BYTERANGE') !== -1 || list.indexOf('#EXT-X-ENDLIST') === -1) return finish(false);
-        var ls = list.split(/\r?\n/), segs = [], dur = 0;
+      loadText(kgoAbsUrl(best.uri, base), function (list, listBase) {
+        if (list.indexOf('#EXT-X-BYTERANGE') !== -1 || list.indexOf('#EXT-X-ENDLIST') === -1) return finish();
+        var ls = list.split(/\r?\n/), segs = [], dur = 0, at = 0;
         for (var j = 0; j < ls.length; j++) {
           var ln = ls[j].trim();
           if (ln.indexOf('#EXTINF:') === 0) dur = parseFloat(ln.slice(8)) || 0;
-          else if (ln && ln.charAt(0) !== '#') segs.push({ uri: ln, dur: dur });
+          else if (ln && ln.charAt(0) !== '#') { segs.push({ uri: ln, dur: dur, start: at }); at += dur; }
         }
-        if (segs.length < 20) return finish(false);
+        if (segs.length < CHECK_SPOTS) return finish();
 
-        var spots = [0.3, 0.5, 0.7], rates = [];
-        for (var k = 0; k < spots.length; k++) {
-          var sg = segs[Math.floor(segs.length * spots[k])];
-          if (sg.dur < 1) return finish(false);
-          (function (limit, segDur) {
-            request(kgoAbsUrl(sg.uri, listBase), limit, function (size) {
-              if (!size || size > limit) return finish(false);
-              rates.push(size * 8 / 1000000 / segDur);
-              if (rates.length < spots.length) return;
-              var max = Math.max.apply(null, rates), min = Math.min.apply(null, rates);
-              finish(max < STUB_SURE_MBPS || (max - min) / max < STUB_SPREAD);
-            });
-          })(STUB_MAX_MBPS * 1000000 / 8 * sg.dur, sg.dur);
+        limit = CHECK_MBPS * Math.max(0.3, Math.min(1, best.h / 720));
+        var picked = [];
+        for (var k = 0; k < CHECK_SPOTS; k++) {
+          var sg = segs[Math.floor((k + 0.5) / CHECK_SPOTS * segs.length)];
+          if (sg.dur >= 1) picked.push(sg);
         }
+        spots = picked.map(function (p) { return { start: p.start, dur: p.dur, mbps: 0 }; });
+        waiting = spots.length;
+        if (!waiting) return finish();
+        for (var q = 0; q < picked.length; q++) measure(kgoAbsUrl(picked[q].uri, listBase), spots[q]);
       });
     });
+  }
+
+  function kgoClock(sec) {
+    var h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60);
+    return h + ':' + (m < 10 ? '0' : '') + m;
   }
 
   var kgoPlayPending = false;
@@ -566,22 +617,28 @@
     if (kgoPlayPending) return;
     kgoPlayPending = true;
 
-    function launch() {
+    function launch(note) {
       Lampa.Player.play(playlist[idx]);
       Lampa.Player.playlist(playlist);
+      if (note) Lampa.Noty.show(PLUGIN_NAME + ': ' + note);
     }
 
-    Lampa.Noty.show(PLUGIN_NAME + ': проверяю видео…');
-    kgoCheckStub(playlist[idx].url, function (stub) {
+    Lampa.Noty.show(PLUGIN_NAME + ': проверяю видео на рекламу…', { time: CHECK_TIMEOUT });
+    kgoCheckAds(playlist[idx].url, function (res) {
       kgoPlayPending = false;
       if (!isAlive()) return;
-      if (!stub) return launch();
+      if (!res) return launch('проверить на рекламу не удалось');
+      if (!res.percent) return launch('рекламы не найдено');
 
+      var full = res.percent >= 90;
+      var where = res.ranges.slice(0, 4).map(function (r) { return kgoClock(r.from) + '–' + kgoClock(r.to); }).join(', ') +
+        (res.ranges.length > 4 ? ' и ещё' : '');
+      Lampa.Noty.show(PLUGIN_NAME + ': найдена реклама, примерно ' + res.percent + '%');
       Lampa.Select.show({
-        title: 'Похоже, вместо фильма реклама',
+        title: full ? 'Похоже, вместо фильма реклама' : 'Реклама: примерно ' + res.percent + '% видео',
         items: [
-          { title: 'Не включать', subtitle: 'Источник отдаёт рекламную заставку вместо видео' },
-          { title: 'Всё равно включить', subtitle: 'Если проверка ошиблась', play: true }
+          { title: 'Не включать', subtitle: full ? 'Источник отдаёт рекламную заставку вместо видео' : 'Реклама вместо фильма примерно здесь: ' + where },
+          { title: 'Всё равно включить', subtitle: 'Если проверка ошиблась или реклама не мешает', play: true }
         ],
         onSelect: function (a) {
           Lampa.Controller.toggle('content');
