@@ -10,7 +10,7 @@
 
   var PLUGIN_ID = 'kinogo_online';
   var PLUGIN_NAME = 'KinoGo';
-  var PLUGIN_VERSION = '1.1.0';
+  var PLUGIN_VERSION = '1.2.0';
   function kgoLayerUpdate() { try { if (window.Lampa && Lampa.Layer && typeof Lampa.Layer.update === 'function') Lampa.Layer.update(); } catch (e) {} }
 
   var STORAGE_CATALOG_MODE_KEY = 'kinogo_online_catalog_mode';
@@ -423,7 +423,8 @@
       parseKinogoDetailHtml: parseKinogoDetailHtml,
       extractBalancedJson: extractBalancedJson,
       buildEmbedUrl: buildEmbedUrl,
-      isCloudflareChallenge: isCloudflareChallenge
+      isCloudflareChallenge: isCloudflareChallenge,
+      kgoCheckStub: kgoCheckStub
     };
   }
 
@@ -466,6 +467,134 @@
       playObj.hls_type = 'native';
     }
     return playObj;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Проверка на заглушку: балансер может отдать рекламную заставку длиной в фильм.
+  // Неподвижная картинка сжимается намного сильнее фильма, поэтому смотрим на вес
+  // сегментов из разных мест и на то, насколько он одинаков. При любой неясности считаем, что это фильм.
+  // ---------------------------------------------------------------------------
+  var STUB_MAX_MBPS = 1.2;   // тяжелее - точно фильм
+  var STUB_SURE_MBPS = 0.4;  // легче - заглушка
+  var STUB_SPREAD = 0.1;     // между ними - заглушка, если куски почти одного веса
+  var STUB_MIN_HEIGHT = 700;
+  var STUB_TIMEOUT = 8000;
+
+  function kgoAbsUrl(uri, base) {
+    if (/^https?:\/\//i.test(uri)) return uri;
+    var origin = (base.match(/^https?:\/\/[^\/?#]+/i) || [''])[0];
+    if (uri.indexOf('//') === 0) return base.split('//')[0] + uri;
+    if (uri.charAt(0) === '/') return origin + uri;
+    var clean = base.split(/[?#]/)[0];
+    return clean.slice(0, clean.lastIndexOf('/') + 1) + uri;
+  }
+
+  // done(true) - похоже на заглушку, done(false) - фильм или не удалось понять
+  function kgoCheckStub(url, done) {
+    var finished = false, active = [];
+
+    function finish(stub) {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      for (var i = 0; i < active.length; i++) { try { active[i].abort(); } catch (e) {} }
+      done(stub);
+    }
+
+    var timer = setTimeout(function () { finish(false); }, STUB_TIMEOUT);
+
+    function request(u, limit, ok) {
+      if (finished) return;
+      try {
+        var x = new XMLHttpRequest();
+        active.push(x);
+        x.open('GET', u, true);
+        if (limit) {
+          x.responseType = 'arraybuffer';
+          // Кусок уже тяжелее порога - это фильм, докачивать незачем
+          x.onprogress = function (e) { if (e.loaded > limit) finish(false); };
+        }
+        x.onerror = function () { finish(false); };
+        x.onload = function () {
+          if (finished) return;
+          if (x.status !== 200) return finish(false);
+          try { ok(limit ? x.response.byteLength : x.responseText, x.responseURL || u); } catch (e) { finish(false); }
+        };
+        x.send();
+      } catch (e) { finish(false); }
+    }
+
+    request(url, 0, function (text, base) {
+      var lines = text.split(/\r?\n/), best = null;
+      for (var i = 0; i < lines.length; i++) {
+        var m = /^#EXT-X-STREAM-INF:.*RESOLUTION=\d+x(\d+)/.exec(lines[i]);
+        if (m && lines[i + 1] && (!best || +m[1] > best.h)) best = { h: +m[1], uri: lines[i + 1].trim() };
+      }
+      if (!best || best.h < STUB_MIN_HEIGHT) return finish(false);
+
+      request(kgoAbsUrl(best.uri, base), 0, function (list, listBase) {
+        if (list.indexOf('#EXT-X-BYTERANGE') !== -1 || list.indexOf('#EXT-X-ENDLIST') === -1) return finish(false);
+        var ls = list.split(/\r?\n/), segs = [], dur = 0;
+        for (var j = 0; j < ls.length; j++) {
+          var ln = ls[j].trim();
+          if (ln.indexOf('#EXTINF:') === 0) dur = parseFloat(ln.slice(8)) || 0;
+          else if (ln && ln.charAt(0) !== '#') segs.push({ uri: ln, dur: dur });
+        }
+        if (segs.length < 20) return finish(false);
+
+        var spots = [0.3, 0.5, 0.7], rates = [];
+        for (var k = 0; k < spots.length; k++) {
+          var sg = segs[Math.floor(segs.length * spots[k])];
+          if (sg.dur < 1) return finish(false);
+          (function (limit, segDur) {
+            request(kgoAbsUrl(sg.uri, listBase), limit, function (size) {
+              if (!size || size > limit) return finish(false);
+              rates.push(size * 8 / 1000000 / segDur);
+              if (rates.length < spots.length) return;
+              var max = Math.max.apply(null, rates), min = Math.min.apply(null, rates);
+              finish(max < STUB_SURE_MBPS || (max - min) / max < STUB_SPREAD);
+            });
+          })(STUB_MAX_MBPS * 1000000 / 8 * sg.dur, sg.dur);
+        }
+      });
+    });
+  }
+
+  var kgoPlayPending = false;
+
+  function kgoPlay(playlist, idx, isAlive) {
+    if (kgoPlayPending) return;
+    kgoPlayPending = true;
+
+    function launch() {
+      Lampa.Player.play(playlist[idx]);
+      Lampa.Player.playlist(playlist);
+    }
+
+    Lampa.Noty.show(PLUGIN_NAME + ': проверяю видео…');
+    kgoCheckStub(playlist[idx].url, function (stub) {
+      kgoPlayPending = false;
+      if (!isAlive()) return;
+      if (!stub) return launch();
+
+      Lampa.Select.show({
+        title: 'Похоже, вместо фильма реклама',
+        items: [
+          { title: 'Не включать', subtitle: 'Источник отдаёт рекламную заставку вместо видео' },
+          { title: 'Всё равно включить', subtitle: 'Если проверка ошиблась', play: true }
+        ],
+        onSelect: function (a) {
+          Lampa.Controller.toggle('content');
+          if (a.play) launch();
+        },
+        onBack: function () { Lampa.Controller.toggle('content'); }
+      });
+    });
+  }
+
+  // Ушли со страницы или открыли другую поверх - запускать видео уже не нужно
+  function kgoIsCurrent(object) {
+    try { return Lampa.Activity.active().activity === object.activity; } catch (e) { return true; }
   }
 
   function playerModeLabel(m) {
@@ -1812,8 +1941,7 @@
 
       var built = buildRow('m', 'Смотреть: ' + title, voiceSub, hash, function () {
         var playObj = buildPlayObject(title, embedData.hls, embedData.subtitles, hash);
-        Lampa.Player.play(playObj);
-        Lampa.Player.playlist([playObj]);
+        kgoPlay([playObj], 0, function () { return !destroyed && kgoIsCurrent(object); });
       });
       var row = built.row;
       syncTitleIndex(built.state !== 'none');
@@ -1868,8 +1996,7 @@
               var eTitle = baseTitle + ' — S' + eItem.season + 'E' + eItem.episode;
               playlist.push(buildPlayObject(eTitle, eItem.hls, eItem.subtitles, eHash));
             }
-            Lampa.Player.play(playlist[idx]);
-            Lampa.Player.playlist(playlist);
+            kgoPlay(playlist, idx, function () { return !destroyed && kgoIsCurrent(object); });
           });
           var row = built.row;
           if (built.state !== 'none') anyProg = true;
