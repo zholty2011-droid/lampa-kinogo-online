@@ -10,7 +10,7 @@
 
   var PLUGIN_ID = 'kinogo_online';
   var PLUGIN_NAME = 'KinoGo';
-  var PLUGIN_VERSION = '1.1.0';
+  var PLUGIN_VERSION = '1.1.1';
   function kgoLayerUpdate() { try { if (window.Lampa && Lampa.Layer && typeof Lampa.Layer.update === 'function') Lampa.Layer.update(); } catch (e) {} }
 
   var STORAGE_CATALOG_MODE_KEY = 'kinogo_online_catalog_mode';
