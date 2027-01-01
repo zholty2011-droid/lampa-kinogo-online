@@ -10,7 +10,7 @@
 
   var PLUGIN_ID = 'kinogo_online';
   var PLUGIN_NAME = 'KinoGo';
-  var PLUGIN_VERSION = '1.1.1';
+  var PLUGIN_VERSION = '1.2.0';
   function kgoLayerUpdate() { try { if (window.Lampa && Lampa.Layer && typeof Lampa.Layer.update === 'function') Lampa.Layer.update(); } catch (e) {} }
 
   var STORAGE_CATALOG_MODE_KEY = 'kinogo_online_catalog_mode';
@@ -20,7 +20,7 @@
   var STORAGE_PLAYER_MODE_KEY = 'kinogo_online_player_mode_v2';
 
   var DEFAULT_MIRROR = 'https://kinogo.online';
-  var DEFAULT_EMBED_HOST = 'https://api.datavex.ws';
+  var DEFAULT_EMBED_HOST = 'https://api.delivembd.ws';
   var DEFAULT_CATALOG_MODE = 'tmdb';
   var DEFAULT_PLAYER_MODE = 'hlsjs';
 
@@ -278,6 +278,43 @@
       }
     }
 
+    // Current Collaps response wraps movie data in makePlayer({ source: {...} }).
+    // Prefer source.hls; older response layouts are handled by the fallback below.
+    var playerStart = html.indexOf('makePlayer(');
+    if (playerStart !== -1) {
+      var playerOpen = html.indexOf('{', playerStart);
+      var sourceIdx = html.indexOf('source', playerOpen);
+      if (sourceIdx !== -1 && sourceIdx - playerOpen < 12000) {
+        var sourceOpen = html.indexOf('{', sourceIdx);
+        var sourceText = html.slice(sourceOpen, Math.min(html.length, sourceOpen + 12000));
+        var sourceHls = sourceText.match(/\bhls\s*:\s*["']((?:\\.|[^"'\\])*)["']/i);
+        if (sourceHls && sourceHls[1]) {
+          var sourceUrl = sourceHls[1].replace(/\\\//g, '/').replace(/\\\\/g, '');
+          if (/^https?:\/\//i.test(sourceUrl) && !/\b(ad|ads|advert|advertising|promo|preroll|vast|vpaid)\b/i.test(sourceUrl)) {
+            result.hls = sourceUrl;
+            result.ok = true;
+            var audioMatch = sourceText.match(/\baudio\s*:\s*\{[\s\S]{0,4000}?\bnames\s*:\s*\[([^\]]*)\]/i);
+            if (audioMatch) {
+              var names = audioMatch[1].match(/["']([^"']+)["']/g) || [];
+              result.audio = names.map(function (v) { return v.slice(1, -1); });
+            }
+            var ccMatch = sourceText.match(/\bcc\s*:\s*\[([\s\S]{0,5000}?)\]/i);
+            if (ccMatch) {
+              var ccRaw = ccMatch[1];
+              var ccItems = [];
+              var ccRe = /\{\s*name\s*:\s*["']([^"']*)["']\s*,\s*url\s*:\s*["']([^"']+)["']/g;
+              var ccItem;
+              while ((ccItem = ccRe.exec(ccRaw)) !== null) {
+                ccItems.push({ label: ccItem[1], url: ccItem[2] });
+              }
+              result.subtitles = ccItems;
+            }
+          }
+        }
+      }
+    }
+
+    if (!result.ok) {
     // Select the real player HLS instead of blindly taking the first
     // "hls" occurrence, which may belong to an advertising block.
     var hlsCandidates = [];
@@ -333,6 +370,8 @@
         }
       }
       }
+    }
+
     }
 
     return result;
