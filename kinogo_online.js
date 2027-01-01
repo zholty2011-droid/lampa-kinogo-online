@@ -554,7 +554,7 @@
       },
       {
         title: 'Сервер Плеера 1: ' + getEmbedHost(),
-        subtitle: 'Балансер видеопотоков (по умолчанию api.datavex.ws)',
+        subtitle: 'Collaps API (по умолчанию api.delivembd.ws)',
         action: 'embed_host'
       },
       {
@@ -1973,10 +1973,10 @@
             renderBar();
             renderHeader();
             emptyBox.text(embedData.geo
-              ? ('Плеер 1 (api.datavex.ws) недоступен для вашего региона (' + embedData.geo + '). Нужен VPN/прокси с IP из СНГ.')
+              ? ('Collaps API недоступен для вашего региона (' + embedData.geo + '). Нужен VPN/прокси с IP из СНГ.')
               : embedData.blocked
               ? 'Видео заблокировано правообладателем в Плеере 1.'
-              : 'Видео не найдено в базе KinoGo (Плеер 1) для этого релиза.'
+              : 'Collaps не вернул видеопоток для этого релиза.'
             ).show();
             setFocusCollection();
             return;
@@ -2000,7 +2000,7 @@
           setLoader(false);
           renderBar();
           renderHeader();
-          emptyBox.text('Не удалось загрузить поток KinoGo (Плеер 1): ' + errMsg).show();
+          emptyBox.text('Не удалось загрузить поток Collaps: ' + errMsg).show();
           Lampa.Noty.show(PLUGIN_NAME + ': ' + errMsg);
           setFocusCollection();
         }
