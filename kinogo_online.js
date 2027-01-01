@@ -10,7 +10,7 @@
 
   var PLUGIN_ID = 'kinogo_online';
   var PLUGIN_NAME = 'KinoGo';
-  var PLUGIN_VERSION = '1.2.0';
+  var PLUGIN_VERSION = '1.2.1';
   function kgoLayerUpdate() { try { if (window.Lampa && Lampa.Layer && typeof Lampa.Layer.update === 'function') Lampa.Layer.update(); } catch (e) {} }
 
   var STORAGE_CATALOG_MODE_KEY = 'kinogo_online_catalog_mode';
@@ -453,8 +453,8 @@
     var yMatch = detail.title.match(/\((19\d{2}|20\d{2})\)/);
     if (yMatch) detail.year = yMatch[1];
 
-    // Prefer Плеер 1 (api.datavex.ws / Collaps)
-    var dvMatch = html.match(/data-src=["'](https?:\/\/api\.datavex\.ws\/embed\/[^"']+)["']/i);
+    // Accept the known Collaps embed hosts used by KinoGo mirrors.
+    var dvMatch = html.match(/data-src=["'](https?:\/\/api\.(?:datavex\.ws|delivembd\.ws|variyt\.ws)\/embed\/[^"']+)["']/i);
     if (dvMatch) {
       detail.embedUrl = decodeHtmlEntities(dvMatch[1]);
     }
@@ -2062,10 +2062,12 @@
           rating: m.vote_average ? ('\u2605 ' + Number(m.vote_average).toFixed(1)) : '' });
 
         setLoader(true);
-        if (m.imdb_id) {
-          loadEmbed(buildEmbedUrl({ embedHost: getEmbedHost(), imdbId: m.imdb_id }));
-        } else if (m.kinopoisk_id) {
+        // Match the official Lampa Collaps resolver: prefer Kinopoisk ID.
+        // The IMDb endpoint may resolve to a different KinoGo entry/player.
+        if (m.kinopoisk_id) {
           loadEmbed(buildEmbedUrl({ embedHost: getEmbedHost(), kpId: m.kinopoisk_id }));
+        } else if (m.imdb_id) {
+          loadEmbed(buildEmbedUrl({ embedHost: getEmbedHost(), imdbId: m.imdb_id }));
         } else {
           resolveImdbId(network, m, function (imdbId) {
             if (destroyed) return;
