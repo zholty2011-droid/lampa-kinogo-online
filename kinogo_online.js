@@ -278,15 +278,39 @@
       }
     }
 
-    // Movie source: { hls: "...", audio: {...}, cc: [...] }
-    var hlsMatch = html.match(/\bhls\s*:\s*"([^"]+)"/);
-    if (hlsMatch && hlsMatch[1]) {
-      result.hls = hlsMatch[1].replace(/\\\//g, '/');
+    // Select the real player HLS instead of blindly taking the first
+    // "hls" occurrence, which may belong to an advertising block.
+    var hlsCandidates = [];
+    var hlsRe = /\bhls\s*:\s*"((?:\\.|[^"\\])*)"/g;
+    var hlsMatch;
+    while ((hlsMatch = hlsRe.exec(html)) !== null) {
+      var candidateUrl = hlsMatch[1].replace(/\\\//g, '/').replace(/\\\\/g, '');
+      if (!/^https?:\/\//i.test(candidateUrl)) continue;
+      if (/\b(ad|ads|advert|advertising|promo|preroll|vast|vpaid)\b/i.test(candidateUrl)) continue;
+
+      var contextStart = Math.max(0, hlsMatch.index - 700);
+      var contextEnd = Math.min(html.length, hlsRe.lastIndex + 700);
+      var context = html.slice(contextStart, contextEnd);
+      var score = 0;
+      if (/audio\s*:/i.test(context)) score += 3;
+      if (/cc\s*:/i.test(context)) score += 2;
+      if (/duration\s*:/i.test(context)) score += 1;
+      if (/\b(ad|ads|advert|advertising|promo|preroll|vast|vpaid)\b/i.test(context)) score -= 8;
+      hlsCandidates.push({ url: candidateUrl, index: hlsMatch.index, score: score });
+    }
+
+    if (hlsCandidates.length) {
+      hlsCandidates.sort(function (a, b) {
+        if (a.score !== b.score) return b.score - a.score;
+        return b.index - a.index;
+      });
+      var selected = hlsCandidates[0];
+      result.hls = selected.url;
       result.ok = true;
 
-      var hlsPos = html.indexOf(hlsMatch[0]);
+      var hlsPos = selected.index;
       var audioIdx = html.indexOf('audio:', hlsPos);
-      if (audioIdx !== -1) {
+      if (audioIdx !== -1 && audioIdx - hlsPos < 1200) {
         var aStart = html.indexOf('{', audioIdx);
         var rawAudio = extractBalancedJson(html, aStart, '{', '}');
         if (rawAudio) {
@@ -297,7 +321,7 @@
       }
 
       var ccIdx = html.indexOf('cc:', hlsPos);
-      if (ccIdx !== -1) {
+      if (ccIdx !== -1 && ccIdx - hlsPos < 1200) {
         var cStart = html.indexOf('[', ccIdx);
         var rawCc = extractBalancedJson(html, cStart, '[', ']');
         if (rawCc) {
